@@ -148,10 +148,10 @@
         "hint": "仅在 shared_main_session 模式下拼在未读消息之前作为本轮 user 输入，不改动主会话 System Prompt 以保护 KV Cache。"
       },
       "patrol_interval_seconds": {
-        "description": "默认巡检间隔（秒）",
+        "description": "默认定时巡检间隔（秒，0 表示关闭定时巡检）",
         "type": "int",
         "default": 60,
-        "hint": "每个群的默认巡检周期，最低 10 秒；可用 /br group set 为单个群动态调整。"
+        "hint": "设为 0 关闭定时巡检（可配合 patrol_unread_threshold 实现纯按新增消息条数触发）；开启定时巡检时需 >= 10 秒。支持 /br group set 分群动态调整。"
       },
       "patrol_jitter_seconds": {
         "description": "巡检随机抖动（秒）",

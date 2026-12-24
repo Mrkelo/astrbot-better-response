@@ -108,6 +108,13 @@ def _parse_time_range_list(value: Any, field_name: str) -> list[str]:
     return [rng.raw for rng in parse_time_ranges(items)]
 
 
+def _parse_patrol_interval(value: Any, field_name: str = "patrol_interval_seconds") -> int:
+    parsed = _parse_int(value, field_name, min_value=0, max_value=86400)
+    if 0 < parsed < 10:
+        raise ValueError(f"字段 {field_name} 仅支持 0（关闭定时巡检）或 10~86400 秒，收到: {parsed}")
+    return parsed
+
+
 # Field spec for per-group overrides: field_name -> validator(value) -> typed value
 GROUP_OVERRIDE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "enabled": lambda v: _parse_bool(v, "enabled"),
@@ -115,7 +122,7 @@ GROUP_OVERRIDE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "patrol_enabled": lambda v: _parse_bool(v, "patrol_enabled"),
     "patrol_session_mode": lambda v: _parse_enum(v, "patrol_session_mode", VALID_PATROL_SESSION_MODES),
     "shared_patrol_prompt": lambda v: "" if v is None else str(v),
-    "patrol_interval_seconds": lambda v: _parse_int(v, "patrol_interval_seconds", min_value=10, max_value=86400),
+    "patrol_interval_seconds": lambda v: _parse_patrol_interval(v, "patrol_interval_seconds"),
     "patrol_jitter_seconds": lambda v: _parse_int(v, "patrol_jitter_seconds", min_value=0, max_value=3600),
     "patrol_unread_threshold": lambda v: _parse_int(v, "patrol_unread_threshold", min_value=0, max_value=500),
     "patrol_active_hours": lambda v: _parse_time_range_list(v, "patrol_active_hours"),
@@ -348,11 +355,9 @@ def parse_global_config(raw: dict[str, Any] | None) -> GlobalPluginConfig:
     cfg.shared_patrol_prompt = (
         str(raw_shared_prompt) if raw_shared_prompt is not None else DEFAULT_SHARED_PATROL_PROMPT
     )
-    cfg.patrol_interval_seconds = _parse_int(
+    cfg.patrol_interval_seconds = _parse_patrol_interval(
         _lookup_nested(data, "patrol", "patrol_interval_seconds", cfg.patrol_interval_seconds),
         "patrol_interval_seconds",
-        min_value=10,
-        max_value=86400,
     )
     cfg.patrol_jitter_seconds = _parse_int(
         _lookup_nested(data, "patrol", "patrol_jitter_seconds", cfg.patrol_jitter_seconds),

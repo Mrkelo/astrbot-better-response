@@ -710,9 +710,10 @@ class BetterResponsePlugin(Star):
             )
             tw_tag = "时段:正常" if tw_ok else f"时段:静默({tw_reason})"
             th_tag = f"阈值:{gcfg.patrol_unread_threshold}条" if gcfg.patrol_unread_threshold > 0 else "阈值:关"
+            timer_tag = f"定时:{gcfg.patrol_interval_seconds}s/下次:{rem_str}" if gcfg.patrol_interval_seconds > 0 else "定时:关"
             lines.append(
                 f"- 群 {st.group_id}: 未读={st.unread_count}, 连续Bot轮={st.consecutive_bot_turns}, "
-                f"巡检={'开' if gcfg.patrol_enabled else '关'}({gcfg.patrol_interval_seconds}s, 下次:{rem_str}, {th_tag}), "
+                f"巡检={'开' if gcfg.patrol_enabled else '关'}({timer_tag}, {th_tag}), "
                 f"会话={mode_label}, {tw_tag}, 读限={gcfg.default_read_limit}/{gcfg.max_read_limit}"
             )
         yield event.plain_result("\n".join(lines))

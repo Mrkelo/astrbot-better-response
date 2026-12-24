@@ -333,6 +333,25 @@ def test_per_group_scheduler_independent_intervals_and_reschedule(tmp_path: Path
 
             out2 = await sched.tick_once(now=1041.0)
             assert [o.group_id for o in out2] == ["200"]
+
+            # Setting patrol_interval_seconds=0 disables periodic timer for group 200
+            mgr.set_group_override("200", "patrol_interval_seconds", 0)
+            assert sched.reschedule_group("200", now=1050.0) is None
+            assert sched.get_next_patrol_remaining("200", now=1050.0) is None
+            await store.append_message(
+                CachedMessage(
+                    group_id="200",
+                    umo="default:GroupMessage:200",
+                    sender_id="u2",
+                    sender_name="Bob",
+                    role="user",
+                    text="timer disabled",
+                    ts="2026-12-24T21:25:00+08:00",
+                    epoch=1060.0,
+                )
+            )
+            out3 = await sched.tick_once(now=2000.0)
+            assert [o.group_id for o in out3 if o.group_id == "200"] == []
         finally:
             await store.close()
 

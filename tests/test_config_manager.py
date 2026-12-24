@@ -77,7 +77,9 @@ def test_validation_and_read_limit_clamping(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         mgr.set_group_override("100", "unknown_field", "1")
     with pytest.raises(ValueError):
-        mgr.set_group_override("100", "patrol_interval_seconds", "5")  # below min 10
+        mgr.set_group_override("100", "patrol_interval_seconds", "5")  # 1..9 invalid
+    # 0 disables periodic timer cleanly
+    assert mgr.set_group_override("100", "patrol_interval_seconds", "0").patrol_interval_seconds == 0
     with pytest.raises(ValueError):
         mgr.set_group_override("100", "patrol_prompt_mode", "invalid_mode")
     with pytest.raises(ValueError):

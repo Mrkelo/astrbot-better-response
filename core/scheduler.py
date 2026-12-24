@@ -54,19 +54,29 @@ class PerGroupPatrolScheduler:
         if self_id:
             self._bot_identity[str(group_id)] = (str(self_id), str(self_name or "bot"))
 
-    def _compute_next_due(self, group_id: str, now: float) -> float:
+    def _compute_next_due(self, group_id: str, now: float) -> float | None:
         cfg = self._config_manager.get_group_config(group_id)
+        if cfg.patrol_interval_seconds <= 0:
+            return None
         base = float(cfg.patrol_interval_seconds)
         jitter = float(cfg.patrol_jitter_seconds)
         delta = random.uniform(-jitter, jitter) if jitter > 0 else 0.0
         delay = max(5.0, base + delta)
         return now + delay
 
-    def reschedule_group(self, group_id: str, *, now: float | None = None) -> float:
+    def reschedule_group(self, group_id: str, *, now: float | None = None) -> float | None:
         """Recalculate next patrol timestamp immediately after dynamic config updates."""
         gid = str(group_id).strip()
         ts = now if now is not None else time.time()
         next_due = self._compute_next_due(gid, ts)
+        if next_due is None:
+            self._next_patrol_at.pop(gid, None)
+            self._debug_logger.debug(
+                "config",
+                f"群 {gid} 定时巡检已关闭 (patrol_interval_seconds=0)",
+                group_id=gid,
+            )
+            return None
         self._next_patrol_at[gid] = next_due
         self._debug_logger.debug(
             "config",
@@ -143,7 +153,11 @@ class PerGroupPatrolScheduler:
                         bot_self_name=self_name,
                     )
                     if outcome.executed:
-                        self._next_patrol_at[gid] = self._compute_next_due(gid, time.time())
+                        next_due = self._compute_next_due(gid, time.time())
+                        if next_due is None:
+                            self._next_patrol_at.pop(gid, None)
+                        else:
+                            self._next_patrol_at[gid] = next_due
                     return outcome
             except asyncio.CancelledError:
                 raise
@@ -180,7 +194,11 @@ class PerGroupPatrolScheduler:
                 bot_self_id=self_id,
                 bot_self_name=self_name,
             )
-            self._next_patrol_at[gid] = self._compute_next_due(gid, time.time())
+            next_due = self._compute_next_due(gid, time.time())
+            if next_due is None:
+                self._next_patrol_at.pop(gid, None)
+            else:
+                self._next_patrol_at[gid] = next_due
             return outcome
 
     async def tick_once(self, *, now: float | None = None) -> list[PatrolRunOutcome]:
@@ -214,13 +232,16 @@ class PerGroupPatrolScheduler:
             if not self._config_manager.is_group_allowed(gid):
                 continue
             gcfg = self._config_manager.get_group_config(gid)
-            if not gcfg.patrol_enabled:
+            if not gcfg.patrol_enabled or gcfg.patrol_interval_seconds <= 0:
+                self._next_patrol_at.pop(gid, None)
                 continue
 
             due = self._next_patrol_at.get(gid)
             if due is None:
                 # First observation of this group: schedule one interval from now
-                self._next_patrol_at[gid] = self._compute_next_due(gid, ts)
+                next_due = self._compute_next_due(gid, ts)
+                if next_due is not None:
+                    self._next_patrol_at[gid] = next_due
                 continue
             if ts < due:
                 continue
@@ -231,7 +252,11 @@ class PerGroupPatrolScheduler:
 
             self_id, self_name = self._bot_identity.get(gid, ("bot", "bot"))
             async with lock:
-                self._next_patrol_at[gid] = self._compute_next_due(gid, time.time())
+                next_due = self._compute_next_due(gid, time.time())
+                if next_due is None:
+                    self._next_patrol_at.pop(gid, None)
+                else:
+                    self._next_patrol_at[gid] = next_due
                 outcome = await self._patrol_runner.run_group_patrol(
                     gid,
                     force=False,
