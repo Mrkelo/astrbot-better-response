@@ -316,3 +316,69 @@ def test_direct_skip_reply_tool_toggle_and_suppression(tmp_path: Path) -> None:
             await plugin.terminate()
 
     asyncio.run(_run())
+
+
+def test_unread_threshold_triggers_early_patrol_with_dedup(tmp_path: Path) -> None:
+    from astrbot_better_response.core.agent_runner import PatrolRunOutcome
+
+    async def _run() -> None:
+        plugin = BetterResponsePlugin(
+            _DummyContext(),
+            config={
+                "routing": {"enabled": True},
+                "patrol": {
+                    "patrol_enabled": True,
+                    "patrol_interval_seconds": 300,
+                    "patrol_jitter_seconds": 0,
+                    "patrol_unread_threshold": 3,
+                },
+                "guard": {"min_reply_interval_seconds": 0},
+                "debug": {"debug_mode": True},
+            },
+            data_dir=tmp_path,
+        )
+        await plugin.initialize()
+        # Pause the periodic loop task wait; we only test threshold trigger here
+        called_groups: list[str] = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def fake_run_group_patrol(gid: str, **_kwargs: Any) -> PatrolRunOutcome:
+            called_groups.append(gid)
+            started.set()
+            await release.wait()
+            await plugin.cache_store.mark_read(gid)
+            return PatrolRunOutcome(gid, "th1", True, "skipped", skipped=True)
+
+        plugin.patrol_runner.run_group_patrol = fake_run_group_patrol  # type: ignore[method-assign]
+        try:
+            # Messages 1 & 2: below threshold=3 -> no patrol triggered
+            for i in range(1, 3):
+                ev = _MockEvent(text=f"闲聊-{i}", is_at_or_wake=False)
+                await plugin.on_group_message(ev)
+                assert ev.is_stopped() is True
+            await asyncio.sleep(0.05)
+            assert called_groups == []
+
+            # Message 3 hits threshold=3 -> triggers background patrol!
+            ev3 = _MockEvent(text="闲聊-3", is_at_or_wake=False)
+            await plugin.on_group_message(ev3)
+            await asyncio.wait_for(started.wait(), timeout=2.0)
+            assert called_groups == ["1064282315"]
+
+            # Message 4 arrives while patrol is still running -> deduplicated (no 2nd concurrent patrol!)
+            ev4 = _MockEvent(text="闲聊-4", is_at_or_wake=False)
+            await plugin.on_group_message(ev4)
+            assert len(called_groups) == 1
+
+            # Finish patrol and verify next_patrol_at was rescheduled
+            release.set()
+            pending = plugin.scheduler._threshold_tasks.get("1064282315")
+            if pending is not None:
+                await pending
+            rem = plugin.scheduler.get_next_patrol_remaining("1064282315")
+            assert rem is not None and rem > 250.0
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(_run())

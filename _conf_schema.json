@@ -159,6 +159,12 @@
         "default": 10,
         "hint": "在间隔基础上增减随机抖动，让发言节奏更自然。"
       },
+      "patrol_unread_threshold": {
+        "description": "新增未读消息条数触发巡检阈值（0 表示关闭）",
+        "type": "int",
+        "default": 0,
+        "hint": "当该群新增未读消息达到设定条数（如 10）时，无需等待定时周期，自动在后台提前触发一次巡检（仍受冷却时间和免打扰时段约束）；支持通过 /br group set 按群动态设置。"
+      },
       "patrol_active_hours": {
         "description": "允许主动巡检时间段（留空全天允许）",
         "type": "list",

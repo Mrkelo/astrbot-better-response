@@ -436,6 +436,16 @@ class BetterResponsePlugin(Star):
                     "text": saved_msg.text[:200],
                 },
             )
+            if (
+                gcfg.patrol_enabled
+                and gcfg.patrol_unread_threshold > 0
+                and state.unread_count >= gcfg.patrol_unread_threshold
+            ):
+                self.scheduler.trigger_threshold_patrol(
+                    group_id,
+                    unread_count=state.unread_count,
+                    threshold=gcfg.patrol_unread_threshold,
+                )
             return
 
         # Direct @Bot or wake_prefix: check optional hard guard (disabled by default)
@@ -699,9 +709,10 @@ class BetterResponsePlugin(Star):
                 timezone_name=gcfg.quiet_hours_timezone,
             )
             tw_tag = "时段:正常" if tw_ok else f"时段:静默({tw_reason})"
+            th_tag = f"阈值:{gcfg.patrol_unread_threshold}条" if gcfg.patrol_unread_threshold > 0 else "阈值:关"
             lines.append(
                 f"- 群 {st.group_id}: 未读={st.unread_count}, 连续Bot轮={st.consecutive_bot_turns}, "
-                f"巡检={'开' if gcfg.patrol_enabled else '关'}({gcfg.patrol_interval_seconds}s, 下次:{rem_str}), "
+                f"巡检={'开' if gcfg.patrol_enabled else '关'}({gcfg.patrol_interval_seconds}s, 下次:{rem_str}, {th_tag}), "
                 f"会话={mode_label}, {tw_tag}, 读限={gcfg.default_read_limit}/{gcfg.max_read_limit}"
             )
         yield event.plain_result("\n".join(lines))

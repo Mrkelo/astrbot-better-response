@@ -35,6 +35,7 @@ class PerGroupPatrolScheduler:
         self._paused: bool = False
         self._next_patrol_at: dict[str, float] = {}
         self._group_locks: dict[str, asyncio.Lock] = {}
+        self._threshold_tasks: dict[str, asyncio.Task[PatrolRunOutcome | None]] = {}
         self._last_cleanup_epoch: float = 0.0
         self._bot_identity: dict[str, tuple[str, str]] = {}  # group_id -> (self_id, self_name)
 
@@ -94,6 +95,71 @@ class PerGroupPatrolScheduler:
             except asyncio.CancelledError:
                 pass
         self._task = None
+
+        pending = [t for t in self._threshold_tasks.values() if not t.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._threshold_tasks.clear()
+
+    def trigger_threshold_patrol(
+        self,
+        group_id: str,
+        *,
+        unread_count: int,
+        threshold: int,
+    ) -> asyncio.Task[PatrolRunOutcome | None] | None:
+        """Schedule an early background patrol when unread messages reach threshold.
+
+        Deduplicates bursts per group, respects cooldown/quiet hours (force=False),
+        and resets the group's next periodic patrol timer upon execution.
+        """
+        gid = str(group_id).strip()
+        if self._paused or not self._config_manager.global_config.enabled:
+            return None
+        existing = self._threshold_tasks.get(gid)
+        if existing is not None and not existing.done():
+            return None
+        lock = self._get_lock(gid)
+        if lock.locked():
+            return None
+
+        self._debug_logger.debug(
+            "patrol",
+            f"未读消息达到阈值 ({unread_count}/{threshold})，异步触发提前巡检",
+            group_id=gid,
+            payload={"unread_count": unread_count, "threshold": threshold},
+        )
+
+        async def _run() -> PatrolRunOutcome | None:
+            self_id, self_name = self._bot_identity.get(gid, ("bot", "bot"))
+            try:
+                async with lock:
+                    outcome = await self._patrol_runner.run_group_patrol(
+                        gid,
+                        force=False,
+                        bot_self_id=self_id,
+                        bot_self_name=self_name,
+                    )
+                    if outcome.executed:
+                        self._next_patrol_at[gid] = self._compute_next_due(gid, time.time())
+                    return outcome
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._debug_logger.error("patrol", f"阈值触发巡检异常: {exc}", group_id=gid, exc=exc)
+                return None
+            finally:
+                if self._threshold_tasks.get(gid) is task:
+                    self._threshold_tasks.pop(gid, None)
+
+        task: asyncio.Task[PatrolRunOutcome | None] = asyncio.create_task(
+            _run(),
+            name=f"better_response_threshold_patrol_{gid}",
+        )
+        self._threshold_tasks[gid] = task
+        return task
 
     def _get_lock(self, group_id: str) -> asyncio.Lock:
         lock = self._group_locks.get(group_id)

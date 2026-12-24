@@ -117,6 +117,7 @@ GROUP_OVERRIDE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "shared_patrol_prompt": lambda v: "" if v is None else str(v),
     "patrol_interval_seconds": lambda v: _parse_int(v, "patrol_interval_seconds", min_value=10, max_value=86400),
     "patrol_jitter_seconds": lambda v: _parse_int(v, "patrol_jitter_seconds", min_value=0, max_value=3600),
+    "patrol_unread_threshold": lambda v: _parse_int(v, "patrol_unread_threshold", min_value=0, max_value=500),
     "patrol_active_hours": lambda v: _parse_time_range_list(v, "patrol_active_hours"),
     "quiet_hours_enabled": lambda v: _parse_bool(v, "quiet_hours_enabled"),
     "quiet_hours": lambda v: _parse_time_range_list(v, "quiet_hours"),
@@ -174,6 +175,7 @@ class GlobalPluginConfig:
     shared_patrol_prompt: str = DEFAULT_SHARED_PATROL_PROMPT
     patrol_interval_seconds: int = 60
     patrol_jitter_seconds: int = 10
+    patrol_unread_threshold: int = 0
     patrol_active_hours: list[str] = field(default_factory=list)
     quiet_hours_enabled: bool = False
     quiet_hours: list[str] = field(default_factory=lambda: ["00:00-08:00"])
@@ -218,6 +220,7 @@ class EffectiveGroupConfig:
     shared_patrol_prompt: str
     patrol_interval_seconds: int
     patrol_jitter_seconds: int
+    patrol_unread_threshold: int
     patrol_active_hours: list[str]
     quiet_hours_enabled: bool
     quiet_hours: list[str]
@@ -356,6 +359,12 @@ def parse_global_config(raw: dict[str, Any] | None) -> GlobalPluginConfig:
         "patrol_jitter_seconds",
         min_value=0,
         max_value=3600,
+    )
+    cfg.patrol_unread_threshold = _parse_int(
+        _lookup_nested(data, "patrol", "patrol_unread_threshold", cfg.patrol_unread_threshold),
+        "patrol_unread_threshold",
+        min_value=0,
+        max_value=500,
     )
     cfg.patrol_active_hours = _parse_time_range_list(
         _lookup_nested(data, "patrol", "patrol_active_hours", cfg.patrol_active_hours),
@@ -598,6 +607,7 @@ class GroupConfigManager:
             "shared_patrol_prompt": g.shared_patrol_prompt,
             "patrol_interval_seconds": g.patrol_interval_seconds,
             "patrol_jitter_seconds": g.patrol_jitter_seconds,
+            "patrol_unread_threshold": g.patrol_unread_threshold,
             "patrol_active_hours": list(g.patrol_active_hours),
             "quiet_hours_enabled": g.quiet_hours_enabled,
             "quiet_hours": list(g.quiet_hours),
