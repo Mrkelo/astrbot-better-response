@@ -58,6 +58,9 @@
         "hint": "在群聊直接唤醒请求中向 system_prompt 追加静默规则提示。"
       },
       "direct_noreply_prompt": {
+        "condition": {
+          "inject_noreply_prompt": true
+        },
         "description": "直接唤醒静默规则提示词",
         "type": "text",
         "default": "你正在参与 QQ 群聊。你可以直接正常回复；如果你判断当前无需回复（例如对话已自然结束、对方只是客套、话题与你无关、或群内其他 Bot 正在循环礼貌寒暄），请只输出 <NOREPLY>（不要输出任何其他文字），系统将保持沉默不向群里发送任何消息。",
@@ -70,6 +73,9 @@
         "hint": "开启后将在群聊直接唤醒时向 LLM 挂载 skip_reply 工具并自动注入工具使用提示词到 system_prompt；关闭后不挂载该工具。支持通过 /br group set 按群单独开关。"
       },
       "skip_reply_tool_prompt": {
+        "condition": {
+          "enable_skip_reply_tool": true
+        },
         "description": "跳过对话工具 (skip_reply) 提示词",
         "type": "text",
         "default": "你已配备 `skip_reply` 工具：当你判断当前群聊消息无需回复（例如对话已自然结束、对方仅礼貌客套、不想接话、或群内其他 Bot 正在互相寒暄）时，请主动调用 `skip_reply(reason=...)` 工具声明跳过本轮回复；调用后系统将彻底拦截本次输出，不会向群聊发送任何消息。",
@@ -142,10 +148,13 @@
         "hint": "shared_main_session（推荐同模型）：直接复用当前群主会话、相同 System Prompt 与工具清单，未读消息附在末尾增量以命中 Prefix/KV Cache，静默时不写主会话历史；isolated_provider：使用下方独立模型 Provider 跑专用工具循环。"
       },
       "shared_patrol_prompt": {
-        "description": "共用主会话模式巡检引导语（作为本轮 user 增量末尾，不修改 System Prompt）",
+        "condition": {
+          "patrol_session_mode": "shared_main_session"
+        },
+        "description": "共用主会话模式巡检引导语（仅 shared_main_session 模式生效）",
         "type": "text",
         "default": "[群聊巡检审核] 以下是本群最近新增的未读群聊记录，请你结合上下文判断当前是否需要主动插话发言：\n- 如果话题有趣、有人求助或自然适合你参与，请直接像平时一样回复群友；\n- 如果只是无关闲聊、对话已自然结束、或群内其他 Bot 正在互相客套，无需发言，请调用 skip_reply 工具（或只输出 <NOREPLY>）保持沉默。",
-        "hint": "仅在 shared_main_session 模式下拼在未读消息之前作为本轮 user 输入，不改动主会话 System Prompt 以保护 KV Cache。"
+        "hint": "仅在 shared_main_session 模式下拼在未读消息之前作为本轮 user 增量输入，不改动主会话 System Prompt 以保护 KV Cache。"
       },
       "patrol_interval_seconds": {
         "description": "默认定时巡检间隔（秒，0 表示关闭定时巡检）",
@@ -178,6 +187,9 @@
         "hint": "开启后在 quiet_hours 指定的时间段内跳过定时巡检（零 Token、不主动发言），群消息仍照常缓存，主动 @Bot 仍可正常响应。"
       },
       "quiet_hours": {
+        "condition": {
+          "quiet_hours_enabled": true
+        },
         "description": "免打扰时段列表（不主动说话）",
         "type": "list",
         "default": [
@@ -192,14 +204,20 @@
         "hint": "可选 IANA 时区名，如 Asia/Shanghai；留空自动使用容器本地时区。"
       },
       "patrol_provider_id": {
-        "description": "独立模式巡检专用 LLM Provider",
+        "condition": {
+          "patrol_session_mode": "isolated_provider"
+        },
+        "description": "独立模式巡检专用 LLM Provider（仅 isolated_provider 模式生效）",
         "type": "string",
         "default": "",
         "hint": "仅在 patrol_session_mode=isolated_provider 时生效；shared_main_session 模式直接复用主会话当前模型与 KV Cache。",
         "_special": "select_provider"
       },
       "patrol_prompt_mode": {
-        "description": "巡检提示词模式",
+        "condition": {
+          "patrol_session_mode": "isolated_provider"
+        },
+        "description": "独立模式巡检提示词模式（仅 isolated_provider 模式生效）",
         "type": "string",
         "default": "reuse_persona",
         "options": [
@@ -207,50 +225,72 @@
           "custom",
           "hybrid"
         ],
-        "hint": "reuse_persona：复用当前/指定灵魂人格提示词；custom：完全使用独立巡检提示词；hybrid：灵魂提示词 + 独立巡检提示词。"
+        "hint": "仅在 patrol_session_mode=isolated_provider 时生效。reuse_persona：复用当前/指定灵魂人格提示词；custom：完全使用独立巡检提示词；hybrid：灵魂提示词 + 独立巡检提示词。"
       },
       "patrol_persona_id": {
-        "description": "巡检复用的人格（留空自动取该群当前人格）",
+        "condition": {
+          "patrol_session_mode": "isolated_provider"
+        },
+        "description": "独立模式巡检复用人格（仅 isolated_provider 模式生效）",
         "type": "string",
         "default": "",
-        "hint": "仅在 reuse_persona 或 hybrid 模式下生效。",
+        "hint": "仅在 patrol_session_mode=isolated_provider 且 patrol_prompt_mode 为 reuse_persona 或 hybrid 时生效；留空自动取该群当前人格。",
         "_special": "select_persona"
       },
       "patrol_custom_prompt": {
-        "description": "独立巡检提示词",
+        "condition": {
+          "patrol_session_mode": "isolated_provider"
+        },
+        "description": "独立模式巡检提示词（仅 isolated_provider 模式生效）",
         "type": "text",
         "default": "你正在定期查看 QQ 群聊的未读缓存记录。请先调用 read_group_messages 查看群内最新聊天内容，判断当前是否需要你主动插话或回应。\n准则：\n1. 只有在话题有趣、有人求助、或自然适合你参与时才调用 send_group_message 发言；\n2. 严禁为了刷存在感强行接话；若群里在闲聊与你无关的话题、对话已自然结束、或有其他 Bot 正在互相客套，请调用 skip_reply 保持沉默；\n3. 你的普通文本输出不会发给群友，只有调用 send_group_message 才会真正发送消息。",
-        "hint": "在 custom 模式下作为完整角色/决策提示词；在 hybrid 模式下追加到灵魂提示词之后。"
+        "hint": "仅在 patrol_session_mode=isolated_provider 时生效：custom 模式下作为完整提示词，hybrid 模式下追加到灵魂提示词之后。"
       },
       "patrol_max_steps": {
-        "description": "单次巡检最大工具调用步数",
+        "condition": {
+          "patrol_session_mode": "isolated_provider"
+        },
+        "description": "独立模式单次巡检最大工具调用步数（仅 isolated_provider 模式生效）",
         "type": "int",
         "default": 6,
-        "hint": "防止模型在工具循环中陷入死循环。"
+        "hint": "仅在 patrol_session_mode=isolated_provider 时生效，防止模型在独立工具循环中陷入死循环。"
       },
       "patrol_include_conversation_context": {
-        "description": "巡检时附带主会话近期上下文",
+        "condition": {
+          "patrol_session_mode": "isolated_provider"
+        },
+        "description": "独立模式巡检附带主会话近期上下文（仅 isolated_provider 模式生效）",
         "type": "bool",
         "default": false,
-        "hint": "默认关闭以节省 Token 并保持巡检轻量；开启后将附带主会话最近若干轮消息。"
+        "hint": "仅在 patrol_session_mode=isolated_provider 时生效；默认关闭以节省 Token。"
       },
       "patrol_conversation_turns": {
-        "description": "附带主会话上下文轮数",
+        "condition": {
+          "patrol_session_mode": "isolated_provider",
+          "patrol_include_conversation_context": true
+        },
+        "description": "独立模式附带主会话上下文轮数",
         "type": "int",
         "default": 6,
-        "hint": "仅当 patrol_include_conversation_context 开启时生效。"
+        "hint": "仅当 patrol_session_mode=isolated_provider 且 patrol_include_conversation_context 开启时生效。"
       },
       "sync_patrol_to_conversation": {
-        "description": "巡检实际发言后同步写入原生会话",
+        "condition": {
+          "patrol_session_mode": "isolated_provider"
+        },
+        "description": "独立模式发言后同步写入原生会话（仅 isolated_provider 模式生效）",
         "type": "bool",
         "default": true,
-        "hint": "仅当本轮调用了 send_group_message 时才将精简摘要与发言写入原生 conversations；静默巡检永不污染主会话。"
+        "hint": "仅在 patrol_session_mode=isolated_provider 时生效：仅当本轮调用了 send_group_message 时才将精简摘要与发言写入原生 conversations。"
       },
       "reuse_active_llm_tools": {
-        "description": "巡检回合同时挂载其他已启用 LLM 工具",
+        "condition": {
+          "patrol_session_mode": "isolated_provider"
+        },
+        "description": "独立模式挂载其他已启用 LLM 工具（仅 isolated_provider 模式生效）",
         "type": "bool",
         "default": false,
-        "hint": "开启后巡检 LLM 也可调用联网搜索等其他插件注册的 LLM 工具。"
+        "hint": "仅在 patrol_session_mode=isolated_provider 时生效；开启后巡检 LLM 也可调用联网搜索等其他插件注册的 LLM 工具。"
       }
     }
   },
@@ -272,6 +312,9 @@
         "hint": "关闭时完全由 LLM 自主决定何时停止对话；开启后达到 max_consecutive_bot_turns 将强制拦截直到有真实人类发言。"
       },
       "max_consecutive_bot_turns": {
+        "condition": {
+          "enable_bot_loop_limit": true
+        },
         "description": "多 Bot 最大连续交互轮数",
         "type": "int",
         "default": 3,
