@@ -121,12 +121,19 @@ class _DummyContext:
 
 def test_noreply_matcher_variants() -> None:
     assert should_suppress_reply("<NOREPLY>", mode="strict") is True
+    assert should_suppress_reply("[NOREPLY]", mode="strict") is True
+    assert should_suppress_reply("[NO_REPLY]", mode="strict") is True
+    assert should_suppress_reply("【NOREPLY】", mode="strict") is True
     assert should_suppress_reply("  `<noreply>`  ", mode="strict") is True
     assert should_suppress_reply("```\n<NO_REPLY>\n```", mode="strict") is True
     assert should_suppress_reply("好的没问题", mode="strict") is False
     assert should_suppress_reply("思考后决定 <NOREPLY>", mode="strict") is False
     assert should_suppress_reply("思考后决定 <NOREPLY>", mode="contains") is True
+    assert should_suppress_reply("[NOREPLY]", mode="contains") is True
+    assert should_suppress_reply("决定保持沉默 [NO-REPLY]", mode="contains") is True
+    assert should_suppress_reply("【no_reply】", mode="contains") is True
     assert should_suppress_reply("正常回复内容", mode="contains") is False
+    assert should_suppress_reply("no reply needed here", mode="contains") is False
 
 
 def test_routing_direct_wake_and_noreply_suppression_end_to_end(tmp_path: Path) -> None:

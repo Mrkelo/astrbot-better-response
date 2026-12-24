@@ -29,7 +29,9 @@
    cd /data/AstrBot/plugins
    git clone https://github.com/Mrkelo/astrbot-better-response.git
    ```
-2. **重要**：在 AstrBot WebUI 中**关闭内置「主动回复 (`provider_ltm_settings.active_reply`)」**，防止内置 40% 概率主动回复在更高优先级抢先触发。
+2. **重要**：
+   - 在 AstrBot WebUI 中**关闭内置「主动回复 (`provider_ltm_settings.active_reply`)」**，防止内置 40% 概率主动回复在更高优先级抢先触发。
+   - 如果你的 `cmd_config.json` 中 `plugin_set` 使用的是**显式白名单**（而非 `["*"]`），请确保将 `astrbot_plugin_better_response` 加入启用列表（或在 WebUI 中勾选启用本插件）。
 3. 在插件配置页按需配置：
    - **巡检专用 LLM Provider**：下拉选择独立模型（如 `totoken/gpt-5.4`）以保护主会话 KV Cache；
    - **缓存读取限制**：调整 `default_read_limit` / `max_read_limit` / `max_read_chars`；
