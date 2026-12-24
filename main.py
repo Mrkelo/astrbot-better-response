@@ -28,6 +28,7 @@ from .core.noreply import extract_plain_text, should_suppress_reply
 from .core.scheduler import PerGroupPatrolScheduler
 from .storage.cache_store import SQLiteGroupCacheStore
 from .storage.models import CachedMessage
+from .tools.group_tools import build_direct_skip_reply_tool, clone_toolset_with_tool
 
 try:
     from astrbot.api import AstrBotConfig, logger
@@ -431,7 +432,7 @@ class BetterResponsePlugin(Star):
         event: AstrMessageEvent,
         req: ProviderRequest,
     ) -> None:
-        """Inject <NOREPLY> silence instruction into direct group LLM requests."""
+        """Inject <NOREPLY> prompt and optional skip_reply tool into direct group LLM requests."""
         if not self._is_group_event(event):
             return
         group_id = str(event.get_group_id() or "").strip()
@@ -439,22 +440,45 @@ class BetterResponsePlugin(Star):
             return
 
         g = self.config_manager.global_config
-        if not g.inject_noreply_prompt or not g.direct_noreply_prompt.strip():
-            return
-
+        gcfg = self.config_manager.get_group_config(group_id)
+        trace_id = event.get_extra("_br_trace_id") if hasattr(event, "get_extra") else None
         current_sys = str(getattr(req, "system_prompt", "") or "")
-        if g.noreply_token not in current_sys:
-            addon = g.direct_noreply_prompt.strip()
-            if g.noreply_token != "<NOREPLY>":
-                addon = addon.replace("<NOREPLY>", g.noreply_token)
-            req.system_prompt = f"{current_sys}\n\n{addon}".strip() if current_sys else addon
-            trace_id = event.get_extra("_br_trace_id") if hasattr(event, "get_extra") else None
+        injected_parts: list[str] = []
+
+        if g.inject_noreply_prompt and g.direct_noreply_prompt.strip():
+            if g.noreply_token not in current_sys:
+                addon = g.direct_noreply_prompt.strip()
+                if g.noreply_token != "<NOREPLY>":
+                    addon = addon.replace("<NOREPLY>", g.noreply_token)
+                injected_parts.append(addon)
+
+        tool_injected = False
+        if gcfg.enable_skip_reply_tool:
+            skip_tool = build_direct_skip_reply_tool(
+                cache_store=self.cache_store,
+                debug_logger=self.debug_logger,
+                noreply_token=g.noreply_token,
+            )
+            req.func_tool = clone_toolset_with_tool(getattr(req, "func_tool", None), skip_tool)
+            tool_injected = True
+            tool_prompt = (g.skip_reply_tool_prompt or "").strip()
+            if tool_prompt and "skip_reply" not in current_sys:
+                injected_parts.append(tool_prompt)
+
+        if injected_parts:
+            merged_addon = "\n\n".join(injected_parts)
+            req.system_prompt = f"{current_sys}\n\n{merged_addon}".strip() if current_sys else merged_addon
+
+        if injected_parts or tool_injected:
             self.debug_logger.debug(
                 "noreply",
-                f"已向直接唤醒 LLM 请求注入静默标记规则 ({g.noreply_token})",
+                f"已向直接唤醒 LLM 请求注入静默能力 (token={g.noreply_token}, skip_reply_tool={tool_injected})",
                 group_id=group_id,
                 trace_id=trace_id,
-                payload={"addon_preview": addon[:300]},
+                payload={
+                    "tool_injected": tool_injected,
+                    "addon_preview": "\n\n".join(injected_parts)[:400],
+                },
                 is_prompt_payload=True,
             )
 
@@ -464,7 +488,7 @@ class BetterResponsePlugin(Star):
         event: AstrMessageEvent,
         resp: LLMResponse,
     ) -> None:
-        """Intercept <NOREPLY> before downstream plugins (e.g. meme_manager at 99999)."""
+        """Intercept <NOREPLY> or skip_reply tool flag before downstream plugins (e.g. meme_manager)."""
         if resp is None or not self._is_group_event(event):
             return
         group_id = str(event.get_group_id() or "").strip()
@@ -474,8 +498,14 @@ class BetterResponsePlugin(Star):
         g = self.config_manager.global_config
         raw_text = str(getattr(resp, "completion_text", "") or "")
         trace_id = event.get_extra("_br_trace_id") if hasattr(event, "get_extra") else None
+        flagged_by_tool = (
+            bool(event.get_extra("_br_noreply", False)) if hasattr(event, "get_extra") else False
+        )
+        matched_by_token = should_suppress_reply(
+            raw_text, token=g.noreply_token, mode=g.noreply_match_mode
+        )
 
-        if should_suppress_reply(raw_text, token=g.noreply_token, mode=g.noreply_match_mode):
+        if flagged_by_tool or matched_by_token:
             if hasattr(event, "set_extra"):
                 event.set_extra("_br_noreply", True)
             resp.completion_text = ""
@@ -486,12 +516,18 @@ class BetterResponsePlugin(Star):
                     await self.cache_store.mark_read(group_id, up_to_seq=int(cached_seq))
                 except Exception:
                     pass
+            reason_tag = "skip_reply工具" if flagged_by_tool else g.noreply_token
             self.debug_logger.debug(
                 "noreply",
-                f"on_llm_response 命中 {g.noreply_token}，已清空文本并标记静默",
+                f"on_llm_response 命中静默 ({reason_tag})，已清空文本并标记静默",
                 group_id=group_id,
                 trace_id=trace_id,
-                payload={"raw_text": raw_text[:400]},
+                payload={
+                    "flagged_by_tool": flagged_by_tool,
+                    "matched_by_token": matched_by_token,
+                    "skip_reason": event.get_extra("_br_skip_reason", "") if hasattr(event, "get_extra") else "",
+                    "raw_text": raw_text[:400],
+                },
                 is_prompt_payload=True,
             )
         else:

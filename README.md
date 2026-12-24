@@ -5,7 +5,9 @@
 ## 核心功能
 
 1. **双通道群消息路由**
-   - **唤醒词 / `@Bot`（直接响应通道）**：保留 AstrBot 原生直接回复流水线（防止 LLM 漏调发消息工具导致哑火，无缝兼容 `meme_manager` 等插件），同时在 `priority=100000`（高于 `meme_manager` 的 `99999`）拦截 **`<NOREPLY>`**——只要模型输出 `<NOREPLY>`，插件彻底清空结果并阻止发送，不返回任何消息或表情包。
+   - **唤醒词 / `@Bot`（直接响应通道）**：保留 AstrBot 原生直接回复流水线（防止 LLM 漏调发消息工具导致哑火，无缝兼容 `meme_manager` 等插件），同时支持两种可控静默方式：
+     - **跳过对话工具 (`skip_reply`)**：可通过插件开关 `enable_skip_reply_tool`（支持 WebUI 全局及 `/br group set <群号> enable_skip_reply_tool true|false` 分群开关）自动向请求挂载 `skip_reply` 工具并把用法提示词注入 `system_prompt`；模型一旦调用 `skip_reply`，本轮将被强制拦截、零消息发出。
+     - **`<NOREPLY>` 标记兜底**：在 `priority=100000`（高于 `meme_manager` 的 `99999`）拦截 `<NOREPLY>` / `[NOREPLY]` 等变体，彻底清空结果并阻止发送及表情包附带。
    - **普通群聊（缓存 + 静默通道）**：放行 `/指令` 与其他高优先级插件（如链接解析），将全部普通群聊消息落盘缓存并阻断默认强制回复，交给定时自主巡检决策。
 2. **SQLite (WAL) 群消息缓存目录**
    - 使用 Python 内置 `sqlite3`（WAL 模式，零额外依赖、低内存），在可配置缓存目录落盘 `<cache_dir>/group_messages.db`。

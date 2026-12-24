@@ -14,6 +14,13 @@ DEFAULT_DIRECT_NOREPLY_PROMPT = (
     "请只输出 <NOREPLY>（不要输出任何其他文字），系统将保持沉默不向群里发送任何消息。"
 )
 
+DEFAULT_SKIP_REPLY_TOOL_PROMPT = (
+    "你已配备 `skip_reply` 工具：当你判断当前群聊消息无需回复"
+    "（例如对话已自然结束、对方仅礼貌客套、不想接话、或群内其他 Bot 正在互相寒暄）时，"
+    "请主动调用 `skip_reply(reason=...)` 工具声明跳过本轮回复；"
+    "调用后系统将彻底拦截本次输出，不会向群聊发送任何消息。"
+)
+
 DEFAULT_PATROL_CUSTOM_PROMPT = (
     "你正在定期查看 QQ 群聊的未读缓存记录。请先调用 read_group_messages 查看群内最新聊天内容，"
     "判断当前是否需要你主动插话或回应。\n"
@@ -87,6 +94,7 @@ def _parse_str(value: Any, _field_name: str) -> str:
 # Field spec for per-group overrides: field_name -> validator(value) -> typed value
 GROUP_OVERRIDE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "enabled": lambda v: _parse_bool(v, "enabled"),
+    "enable_skip_reply_tool": lambda v: _parse_bool(v, "enable_skip_reply_tool"),
     "patrol_enabled": lambda v: _parse_bool(v, "patrol_enabled"),
     "patrol_interval_seconds": lambda v: _parse_int(v, "patrol_interval_seconds", min_value=10, max_value=86400),
     "patrol_jitter_seconds": lambda v: _parse_int(v, "patrol_jitter_seconds", min_value=0, max_value=3600),
@@ -126,6 +134,8 @@ class GlobalPluginConfig:
     noreply_match_mode: str = "contains"
     inject_noreply_prompt: bool = True
     direct_noreply_prompt: str = DEFAULT_DIRECT_NOREPLY_PROMPT
+    enable_skip_reply_tool: bool = True
+    skip_reply_tool_prompt: str = DEFAULT_SKIP_REPLY_TOOL_PROMPT
 
     # cache
     cache_dir: str = ""
@@ -173,6 +183,7 @@ class EffectiveGroupConfig:
 
     group_id: str
     enabled: bool
+    enable_skip_reply_tool: bool
     patrol_enabled: bool
     patrol_interval_seconds: int
     patrol_jitter_seconds: int
@@ -242,6 +253,18 @@ def parse_global_config(raw: dict[str, Any] | None) -> GlobalPluginConfig:
     )
     raw_direct = _lookup_nested(data, "noreply", "direct_noreply_prompt", cfg.direct_noreply_prompt)
     cfg.direct_noreply_prompt = str(raw_direct) if raw_direct is not None else DEFAULT_DIRECT_NOREPLY_PROMPT
+    cfg.enable_skip_reply_tool = _parse_bool(
+        _lookup_nested(data, "noreply", "enable_skip_reply_tool", cfg.enable_skip_reply_tool),
+        "enable_skip_reply_tool",
+    )
+    raw_skip_tool_prompt = _lookup_nested(
+        data, "noreply", "skip_reply_tool_prompt", cfg.skip_reply_tool_prompt
+    )
+    cfg.skip_reply_tool_prompt = (
+        str(raw_skip_tool_prompt)
+        if raw_skip_tool_prompt is not None
+        else DEFAULT_SKIP_REPLY_TOOL_PROMPT
+    )
 
     cfg.cache_dir = _parse_str(_lookup_nested(data, "cache", "cache_dir", cfg.cache_dir), "cache_dir")
     cfg.cache_retention_days = _parse_int(
@@ -509,6 +532,7 @@ class GroupConfigManager:
         g = self.global_config
         merged: dict[str, Any] = {
             "enabled": g.enabled,
+            "enable_skip_reply_tool": g.enable_skip_reply_tool,
             "patrol_enabled": g.patrol_enabled,
             "patrol_interval_seconds": g.patrol_interval_seconds,
             "patrol_jitter_seconds": g.patrol_jitter_seconds,

@@ -105,8 +105,9 @@ class _MockEvent:
 
 
 class _DummyReq:
-    def __init__(self, system_prompt: str = "基础人设") -> None:
+    def __init__(self, system_prompt: str = "基础人设", func_tool: Any = None) -> None:
         self.system_prompt = system_prompt
+        self.func_tool = func_tool
 
 
 class _DummyResp:
@@ -226,6 +227,73 @@ def test_routing_direct_wake_and_noreply_suppression_end_to_end(tmp_path: Path) 
             dbg_tail_ev = _MockEvent(text="/br debug tail 5")
             out_tail = [msg async for msg in plugin.cmd_debug(dbg_tail_ev, action="tail", lines=5)]
             assert len(out_tail) == 1 and "better_response" not in out_tail[0] or "{" in out_tail[0]
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(_run())
+
+
+def test_direct_skip_reply_tool_toggle_and_suppression(tmp_path: Path) -> None:
+    from astrbot_better_response.tools.group_tools import FunctionTool, ToolSet
+
+    async def _run() -> None:
+        plugin = BetterResponsePlugin(
+            _DummyContext(),
+            config={
+                "routing": {"enabled": True},
+                "noreply": {
+                    "enable_skip_reply_tool": True,
+                    "inject_noreply_prompt": True,
+                },
+                "debug": {"debug_mode": True},
+            },
+            data_dir=tmp_path,
+        )
+        await plugin.initialize()
+        try:
+            # 1. With toggle ON: skip_reply tool & prompt injected without mutating original ToolSet
+            original_ts = ToolSet()
+            original_ts.add_tool(
+                FunctionTool(
+                    name="existing_tool",
+                    description="demo",
+                    parameters={"type": "object", "properties": {}, "required": []},
+                )
+            )
+            ev = _MockEvent(text="阿罗娜 随便聊聊", is_at_or_wake=True)
+            await plugin.on_group_message(ev)
+            req = _DummyReq("你是阿罗娜", func_tool=original_ts)
+            await plugin.on_llm_request_inject_noreply(ev, req)
+
+            assert original_ts.get_tool("skip_reply") is None  # original untouched
+            assert req.func_tool is not None
+            skip_tool = req.func_tool.get_tool("skip_reply")
+            assert skip_tool is not None
+            assert req.func_tool.get_tool("existing_tool") is not None
+            assert "skip_reply" in req.system_prompt
+
+            # Invoking skip_reply forces suppression even if model later outputs ordinary text!
+            tool_out = await skip_tool.handler(ev, reason="对方只是客套")
+            assert "已记录跳过本轮回复" in tool_out
+            assert ev.get_extra("_br_noreply") is True
+
+            resp = _DummyResp("好的那我就不打扰啦")
+            await plugin.on_llm_response_check_noreply(ev, resp)
+            assert resp.completion_text == ""
+            ev.set_result(_Result(chain=[_Plain("好的那我就不打扰啦")]))
+            await plugin.on_decorating_result_suppress(ev)
+            assert ev.get_result() is None
+            assert ev.is_stopped() is True
+
+            # 2. Toggle OFF per-group -> skip_reply tool & tool prompt are NOT injected
+            plugin.config_manager.set_group_override("1064282315", "enable_skip_reply_tool", False)
+            ev2 = _MockEvent(text="阿罗娜 你好", is_at_or_wake=True)
+            await plugin.on_group_message(ev2)
+            req2 = _DummyReq("你是阿罗娜", func_tool=original_ts)
+            await plugin.on_llm_request_inject_noreply(ev2, req2)
+            assert req2.func_tool is original_ts
+            assert req2.func_tool.get_tool("skip_reply") is None
+            assert "skip_reply" not in req2.system_prompt
         finally:
             await plugin.terminate()
 

@@ -413,3 +413,73 @@ def build_patrol_toolset(
                 toolset.add_tool(tool)
 
     return toolset
+
+
+def build_direct_skip_reply_tool(
+    *,
+    cache_store: SQLiteGroupCacheStore,
+    debug_logger: PluginDebugLogger,
+    noreply_token: str = "<NOREPLY>",
+) -> FunctionTool:
+    """Create a request-scoped skip_reply tool for direct @Bot/wake-word turns."""
+
+    async def skip_reply(event: Any, reason: str = "") -> str:
+        clean_reason = str(reason or "").strip() or "LLM 自主选择跳过本轮回复"
+        group_id = ""
+        trace_id = None
+        if event is not None:
+            if hasattr(event, "get_group_id"):
+                group_id = str(event.get_group_id() or "").strip()
+            if hasattr(event, "set_extra"):
+                event.set_extra("_br_noreply", True)
+                event.set_extra("_br_skip_reason", clean_reason)
+            if hasattr(event, "get_extra"):
+                trace_id = event.get_extra("_br_trace_id")
+                cached_seq = event.get_extra("_br_cached_seq")
+                if group_id and cached_seq is not None:
+                    try:
+                        await cache_store.mark_read(group_id, up_to_seq=int(cached_seq))
+                    except Exception:
+                        pass
+
+        debug_logger.debug(
+            "tool_call",
+            f"直接唤醒调用 skip_reply 工具，已标记本轮静默: {clean_reason}",
+            group_id=group_id or None,
+            trace_id=trace_id,
+            payload={"reason": clean_reason},
+        )
+        return (
+            f"已记录跳过本轮回复（原因：{clean_reason}）。"
+            f"系统已拦截发送，请直接输出 {noreply_token} 结束本轮，不要输出其他回复内容。"
+        )
+
+    return FunctionTool(
+        name="skip_reply",
+        description=(
+            "决定跳过本轮群聊回复、保持沉默时调用。调用后本轮不会向 QQ 群发送任何消息，"
+            "适用于对话已结束、无需接话或避免与其他 Bot 无限循环客套的场景。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string",
+                    "description": "可选，简要说明跳过本轮回复的原因（仅记录在内部日志，不会发给群友）。",
+                },
+            },
+            "required": [],
+        },
+        handler=skip_reply,
+        handler_module_path=__name__,
+    )
+
+
+def clone_toolset_with_tool(existing_toolset: Any, tool: FunctionTool) -> ToolSet:
+    """Shallow-clone an existing ToolSet (or create one) and add a request-scoped tool."""
+    cloned = ToolSet()
+    existing_tools = list(getattr(existing_toolset, "tools", []) or [])
+    for item in existing_tools:
+        cloned.add_tool(item)
+    cloned.add_tool(tool)
+    return cloned
