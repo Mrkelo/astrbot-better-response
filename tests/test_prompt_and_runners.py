@@ -45,6 +45,7 @@ class _FakeConversations:
 @dataclass
 class _FakeLLMResp:
     completion_text: str = ""
+    role: str = "assistant"
 
 
 class _FakeContext:
@@ -234,6 +235,30 @@ def test_patrol_runner_independent_provider_send_and_silent(tmp_path: Path) -> N
             assert out_empty.executed is False
             assert out_empty.reason == "no_unread_messages"
             assert len(ctx_silent.agent_calls) == 1  # Still 1 (not called again)
+
+            # Case 4: Provider error (role='err') must NOT advance unread cursor
+            await store.append_message(
+                CachedMessage(
+                    group_id="100",
+                    umo="default:GroupMessage:100",
+                    sender_id="u10",
+                    sender_name="测试员",
+                    role="user",
+                    text="新消息不应被吞",
+                    ts="2026-12-24T18:10:00+08:00",
+                    epoch=3000.0,
+                )
+            )
+            ctx_err = _FakeContext(
+                lambda _e, _t: asyncio.sleep(0, result=_FakeLLMResp(completion_text="404 model not found", role="err"))
+            )
+            runner_err = AutonomousPatrolRunner(
+                context=ctx_err, cache_store=store, config_manager=mgr, debug_logger=dlog
+            )
+            out_err = await runner_err.run_group_patrol("100")
+            assert out_err.reason == "provider_error"
+            st_err = await store.get_group_state("100")
+            assert st_err is not None and st_err.unread_count == 1
         finally:
             await store.close()
 

@@ -49,6 +49,7 @@ def redact_value(value: Any, *, max_str_len: int = 2000) -> Any:
             key_str = str(k)
             if _SENSITIVE_KEY_RE.search(key_str) and key_str.lower() not in {
                 "noreply_token",
+                "matched_by_token",
                 "max_tokens",
             }:
                 sanitized[key_str] = "<REDACTED>"

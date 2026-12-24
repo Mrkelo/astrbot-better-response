@@ -287,7 +287,25 @@ class AutonomousPatrolRunner:
                 contexts=contexts or None,
                 max_steps=cfg.patrol_max_steps,
             )
+            resp_role = str(getattr(llm_resp, "role", "") or "").lower()
             final_text = str(getattr(llm_resp, "completion_text", "") or "")
+            if resp_role == "err":
+                elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+                self.debug_logger.error(
+                    "llm_turn",
+                    f"巡检 LLM 返回错误状态 ({elapsed_ms}ms)，已保留未读游标不推进: {final_text[:300]}",
+                    group_id=gid,
+                    trace_id=trace_id,
+                    payload={"provider_id": provider_id, "error_text": final_text[:500]},
+                )
+                return PatrolRunOutcome(
+                    gid,
+                    trace_id,
+                    True,
+                    "provider_error",
+                    provider_id=provider_id,
+                    elapsed_ms=elapsed_ms,
+                )
         except Exception as exc:
             elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
             self.debug_logger.error(
