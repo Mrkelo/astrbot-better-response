@@ -430,12 +430,28 @@ def build_direct_skip_reply_tool(
         if event is not None:
             if hasattr(event, "get_group_id"):
                 group_id = str(event.get_group_id() or "").strip()
+            if not group_id and hasattr(event, "get_extra"):
+                meta = event.get_extra("agent_metadata", {})
+                if isinstance(meta, dict) and meta.get("br_group_id"):
+                    group_id = str(meta["br_group_id"]).strip()
+            if not group_id:
+                session = getattr(event, "session", None)
+                if session is not None and getattr(session, "session_id", None):
+                    group_id = str(session.session_id).split("_")[-1].strip()
             if hasattr(event, "set_extra"):
                 event.set_extra("_br_noreply", True)
                 event.set_extra("_br_skip_reason", clean_reason)
             if hasattr(event, "get_extra"):
                 trace_id = event.get_extra("_br_trace_id")
+                if not trace_id:
+                    meta = event.get_extra("agent_metadata", {})
+                    if isinstance(meta, dict):
+                        trace_id = meta.get("br_trace_id")
                 cached_seq = event.get_extra("_br_cached_seq")
+                if cached_seq is None:
+                    meta = event.get_extra("agent_metadata", {})
+                    if isinstance(meta, dict):
+                        cached_seq = meta.get("br_snapshot_seq")
                 if group_id and cached_seq is not None:
                     try:
                         await cache_store.mark_read(group_id, up_to_seq=int(cached_seq))

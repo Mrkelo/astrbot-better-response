@@ -31,8 +31,16 @@ DEFAULT_PATROL_CUSTOM_PROMPT = (
     "3. 你的普通文本输出不会发给群友，只有调用 send_group_message 才会真正发送消息。"
 )
 
+DEFAULT_SHARED_PATROL_PROMPT = (
+    "[群聊巡检审核] 以下是本群最近新增的未读群聊记录，请你结合上下文判断当前是否需要主动插话发言：\n"
+    "- 如果话题有趣、有人求助或自然适合你参与，请直接像平时一样回复群友；\n"
+    "- 如果只是无关闲聊、对话已自然结束、或群内其他 Bot 正在互相客套，无需发言，"
+    "请调用 skip_reply 工具（或只输出 <NOREPLY>）保持沉默。"
+)
+
 VALID_PROMPT_MODES = ("reuse_persona", "custom", "hybrid")
 VALID_NOREPLY_MODES = ("contains", "strict")
+VALID_PATROL_SESSION_MODES = ("shared_main_session", "isolated_provider")
 
 
 def _parse_bool(value: Any, field_name: str) -> bool:
@@ -96,6 +104,8 @@ GROUP_OVERRIDE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "enabled": lambda v: _parse_bool(v, "enabled"),
     "enable_skip_reply_tool": lambda v: _parse_bool(v, "enable_skip_reply_tool"),
     "patrol_enabled": lambda v: _parse_bool(v, "patrol_enabled"),
+    "patrol_session_mode": lambda v: _parse_enum(v, "patrol_session_mode", VALID_PATROL_SESSION_MODES),
+    "shared_patrol_prompt": lambda v: "" if v is None else str(v),
     "patrol_interval_seconds": lambda v: _parse_int(v, "patrol_interval_seconds", min_value=10, max_value=86400),
     "patrol_jitter_seconds": lambda v: _parse_int(v, "patrol_jitter_seconds", min_value=0, max_value=3600),
     "patrol_provider_id": lambda v: _parse_str(v, "patrol_provider_id"),
@@ -147,6 +157,8 @@ class GlobalPluginConfig:
 
     # patrol
     patrol_enabled: bool = True
+    patrol_session_mode: str = "shared_main_session"
+    shared_patrol_prompt: str = DEFAULT_SHARED_PATROL_PROMPT
     patrol_interval_seconds: int = 60
     patrol_jitter_seconds: int = 10
     patrol_provider_id: str = ""
@@ -185,6 +197,8 @@ class EffectiveGroupConfig:
     enabled: bool
     enable_skip_reply_tool: bool
     patrol_enabled: bool
+    patrol_session_mode: str
+    shared_patrol_prompt: str
     patrol_interval_seconds: int
     patrol_jitter_seconds: int
     patrol_provider_id: str
@@ -300,6 +314,15 @@ def parse_global_config(raw: dict[str, Any] | None) -> GlobalPluginConfig:
 
     cfg.patrol_enabled = _parse_bool(
         _lookup_nested(data, "patrol", "patrol_enabled", cfg.patrol_enabled), "patrol_enabled"
+    )
+    cfg.patrol_session_mode = _parse_enum(
+        _lookup_nested(data, "patrol", "patrol_session_mode", cfg.patrol_session_mode),
+        "patrol_session_mode",
+        VALID_PATROL_SESSION_MODES,
+    )
+    raw_shared_prompt = _lookup_nested(data, "patrol", "shared_patrol_prompt", cfg.shared_patrol_prompt)
+    cfg.shared_patrol_prompt = (
+        str(raw_shared_prompt) if raw_shared_prompt is not None else DEFAULT_SHARED_PATROL_PROMPT
     )
     cfg.patrol_interval_seconds = _parse_int(
         _lookup_nested(data, "patrol", "patrol_interval_seconds", cfg.patrol_interval_seconds),
@@ -534,6 +557,8 @@ class GroupConfigManager:
             "enabled": g.enabled,
             "enable_skip_reply_tool": g.enable_skip_reply_tool,
             "patrol_enabled": g.patrol_enabled,
+            "patrol_session_mode": g.patrol_session_mode,
+            "shared_patrol_prompt": g.shared_patrol_prompt,
             "patrol_interval_seconds": g.patrol_interval_seconds,
             "patrol_jitter_seconds": g.patrol_jitter_seconds,
             "patrol_provider_id": g.patrol_provider_id,

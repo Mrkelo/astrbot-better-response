@@ -294,6 +294,24 @@ def test_direct_skip_reply_tool_toggle_and_suppression(tmp_path: Path) -> None:
             assert req2.func_tool is original_ts
             assert req2.func_tool.get_tool("skip_reply") is None
             assert "skip_reply" not in req2.system_prompt
+
+            # 3. AgentWakeupEvent (empty get_group_id, session_id + agent_metadata) is handled identically
+            plugin.config_manager.set_group_override("1064282315", "enable_skip_reply_tool", True)
+            wakeup_ev = _MockEvent(group_id="", text="[群聊巡检审核]", is_at_or_wake=False)
+            wakeup_ev.unified_msg_origin = "default:GroupMessage:1064282315"
+            wakeup_ev.session = type("_Sess", (), {"session_id": "1064282315"})()
+            wakeup_ev.set_extra(
+                "agent_metadata",
+                {"br_shared_patrol": True, "br_group_id": "1064282315", "br_trace_id": "wake123"},
+            )
+            req3 = _DummyReq("你是阿罗娜", func_tool=original_ts)
+            await plugin.on_llm_request_inject_noreply(wakeup_ev, req3)
+            assert req3.func_tool.get_tool("skip_reply") is not None
+            resp3 = _DummyResp("<NOREPLY>")
+            await plugin.on_llm_response_check_noreply(wakeup_ev, resp3)
+            assert resp3.completion_text == ""
+            # Stopped right in on_llm_response so session._finish_turn skips save_agent_history()!
+            assert wakeup_ev.is_stopped() is True
         finally:
             await plugin.terminate()
 

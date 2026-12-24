@@ -10,15 +10,20 @@ from typing import Any
 from ..storage.cache_store import SQLiteGroupCacheStore
 from ..storage.models import GroupState
 from ..tools.group_tools import PatrolTurnTracker, build_patrol_toolset
-from .config_manager import EffectiveGroupConfig, GroupConfigManager
+from .config_manager import DEFAULT_SHARED_PATROL_PROMPT, EffectiveGroupConfig, GroupConfigManager
 from .debug_logger import PluginDebugLogger
 from .guard import can_trigger_patrol
 from .prompt_builder import build_patrol_system_prompt
 
 try:
+    from astrbot.core.agent.input import PlainInput
     from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
     from astrbot.core.platform.message_session import MessageSession
 except Exception:  # pragma: no cover - local unit test fallback
+    @dataclass(frozen=True)
+    class PlainInput:  # type: ignore[no-redef]
+        text: str
+
     AgentWakeupEvent = None  # type: ignore[assignment]
     MessageSession = None  # type: ignore[assignment]
 
@@ -189,6 +194,141 @@ class AutonomousPatrolRunner:
         except Exception:
             return []
 
+    async def _run_shared_main_session_patrol(
+        self,
+        *,
+        gid: str,
+        trace_id: str,
+        t0: float,
+        state: GroupState,
+        cfg: EffectiveGroupConfig,
+        snapshot_seq: int,
+    ) -> PatrolRunOutcome:
+        """Run patrol inside the group's main AstrBot session to preserve Prefix/KV Cache."""
+        agent_svc = getattr(self.context, "agent", None)
+        if agent_svc is None or not hasattr(agent_svc, "run_turn"):
+            self.debug_logger.warning(
+                "patrol",
+                "当前环境不支持 context.agent.run_turn，无法执行 shared_main_session 巡检",
+                group_id=gid,
+                trace_id=trace_id,
+            )
+            return PatrolRunOutcome(gid, trace_id, False, "agent_service_unavailable")
+
+        read_res = await self.cache_store.read_messages(
+            gid,
+            only_unread=True,
+            limit=cfg.default_read_limit,
+            max_limit=cfg.max_read_limit,
+        )
+        if not read_res.messages:
+            return PatrolRunOutcome(gid, trace_id, False, "no_unread_messages")
+
+        formatted_msgs = read_res.format_for_llm(max_chars=cfg.max_read_chars)
+        guide = (cfg.shared_patrol_prompt or DEFAULT_SHARED_PATROL_PROMPT).strip()
+        noreply_token = self.config_manager.global_config.noreply_token
+        if noreply_token != "<NOREPLY>":
+            guide = guide.replace("<NOREPLY>", noreply_token)
+        delta_prompt = f"{guide}\n\n{formatted_msgs}"
+
+        self.debug_logger.debug(
+            "patrol",
+            f"开始共用主会话巡检 (shared_main_session, unread={len(read_res.messages)}/{read_res.total_matching})",
+            group_id=gid,
+            trace_id=trace_id,
+            payload={
+                "mode": "shared_main_session",
+                "applied_limit": read_res.applied_limit,
+                "has_more": read_res.has_more,
+                "delta_preview": delta_prompt[:500],
+            },
+            is_prompt_payload=True,
+        )
+
+        prev_reply_epoch = state.last_bot_reply_epoch
+        try:
+            run = await agent_svc.run_turn(
+                umo=state.umo,
+                input_message=[PlainInput(text=delta_prompt)],
+                send_to_user=True,
+                metadata={
+                    "br_shared_patrol": True,
+                    "br_group_id": gid,
+                    "br_trace_id": trace_id,
+                    "br_snapshot_seq": snapshot_seq,
+                },
+            )
+            turn_result = await run.result()
+        except Exception as exc:
+            elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+            self.debug_logger.error(
+                "llm_turn",
+                f"共用主会话巡检执行异常 ({elapsed_ms}ms)，已保留未读游标: {exc}",
+                group_id=gid,
+                trace_id=trace_id,
+                exc=exc,
+            )
+            return PatrolRunOutcome(
+                gid, trace_id, True, f"error:{type(exc).__name__}", provider_id="main_session", elapsed_ms=elapsed_ms
+            )
+
+        status_val = str(getattr(turn_result, "status", "") or "").lower()
+        turn_error = getattr(turn_result, "error", None)
+        run_event = getattr(run, "_event", None)
+        was_suppressed = bool(
+            run_event is not None
+            and hasattr(run_event, "get_extra")
+            and run_event.get_extra("_br_noreply", False)
+        )
+        skip_reason = (
+            str(run_event.get_extra("_br_skip_reason", "") or "")
+            if run_event is not None and hasattr(run_event, "get_extra")
+            else ""
+        )
+
+        if turn_error is not None or status_val.endswith("failed"):
+            elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+            self.debug_logger.error(
+                "llm_turn",
+                f"共用主会话巡检失败 ({elapsed_ms}ms)，已保留未读游标不推进: {turn_error}",
+                group_id=gid,
+                trace_id=trace_id,
+                payload={"status": status_val, "error": str(turn_error)},
+            )
+            return PatrolRunOutcome(
+                gid, trace_id, True, "provider_error", provider_id="main_session", elapsed_ms=elapsed_ms
+            )
+
+        await self.cache_store.mark_read(gid, up_to_seq=snapshot_seq)
+        st_after = await self.cache_store.get_group_state(gid)
+        sent_count = 1 if (st_after is not None and st_after.last_bot_reply_epoch > prev_reply_epoch and not was_suppressed) else 0
+        if sent_count == 0 and not was_suppressed:
+            # Fallback detection if caller mocked run_turn without after_message_sent hook
+            content_items = getattr(turn_result, "content", None) or ()
+            if content_items and not (run_event is not None and hasattr(run_event, "is_stopped") and run_event.is_stopped()):
+                sent_count = 1
+
+        elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+        outcome_reason = "sent" if sent_count > 0 else ("skipped" if was_suppressed else "silent")
+        self.debug_logger.debug(
+            "llm_turn",
+            f"共用主会话巡检完成 ({elapsed_ms}ms) reason={outcome_reason} sent={sent_count} suppressed={was_suppressed}",
+            group_id=gid,
+            trace_id=trace_id,
+            payload={"status": status_val, "skip_reason": skip_reason},
+        )
+        return PatrolRunOutcome(
+            group_id=gid,
+            trace_id=trace_id,
+            executed=True,
+            reason=outcome_reason,
+            provider_id="main_session",
+            sent_count=sent_count,
+            skipped=was_suppressed,
+            skip_reason=skip_reason,
+            elapsed_ms=elapsed_ms,
+        )
+
     async def run_group_patrol(
         self,
         group_id: str,
@@ -225,6 +365,17 @@ class AutonomousPatrolRunner:
                 )
                 return PatrolRunOutcome(gid, trace_id, False, decision.reason)
 
+        snapshot_seq = state.last_seq
+        if cfg.patrol_session_mode == "shared_main_session":
+            return await self._run_shared_main_session_patrol(
+                gid=gid,
+                trace_id=trace_id,
+                t0=t0,
+                state=state,
+                cfg=cfg,
+                snapshot_seq=snapshot_seq,
+            )
+
         provider_id = await self._resolve_provider_id(state.umo, cfg)
         if not provider_id:
             self.debug_logger.warning(
@@ -234,8 +385,6 @@ class AutonomousPatrolRunner:
                 trace_id=trace_id,
             )
             return PatrolRunOutcome(gid, trace_id, False, "no_provider_available")
-
-        snapshot_seq = state.last_seq
         tracker = PatrolTurnTracker(target_group_id=gid, trace_id=trace_id)
         system_prompt, prompt_meta = await build_patrol_system_prompt(self.context, state.umo, cfg)
         contexts = await self._load_optional_conversation_contexts(state.umo, cfg)

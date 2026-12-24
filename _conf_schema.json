@@ -131,6 +131,22 @@
         "default": true,
         "hint": "开启后后台按群独立周期扫描未读缓存并唤醒 LLM 自主决策是否发言。"
       },
+      "patrol_session_mode": {
+        "description": "巡检会话模式",
+        "type": "string",
+        "default": "shared_main_session",
+        "options": [
+          "shared_main_session",
+          "isolated_provider"
+        ],
+        "hint": "shared_main_session（推荐同模型）：直接复用当前群主会话、相同 System Prompt 与工具清单，未读消息附在末尾增量以命中 Prefix/KV Cache，静默时不写主会话历史；isolated_provider：使用下方独立模型 Provider 跑专用工具循环。"
+      },
+      "shared_patrol_prompt": {
+        "description": "共用主会话模式巡检引导语（作为本轮 user 增量末尾，不修改 System Prompt）",
+        "type": "text",
+        "default": "[群聊巡检审核] 以下是本群最近新增的未读群聊记录，请你结合上下文判断当前是否需要主动插话发言：\n- 如果话题有趣、有人求助或自然适合你参与，请直接像平时一样回复群友；\n- 如果只是无关闲聊、对话已自然结束、或群内其他 Bot 正在互相客套，无需发言，请调用 skip_reply 工具（或只输出 <NOREPLY>）保持沉默。",
+        "hint": "仅在 shared_main_session 模式下拼在未读消息之前作为本轮 user 输入，不改动主会话 System Prompt 以保护 KV Cache。"
+      },
       "patrol_interval_seconds": {
         "description": "默认巡检间隔（秒）",
         "type": "int",
@@ -144,10 +160,10 @@
         "hint": "在间隔基础上增减随机抖动，让发言节奏更自然。"
       },
       "patrol_provider_id": {
-        "description": "巡检专用 LLM 模型 Provider（防冲刷主会话 KV Cache）",
+        "description": "独立模式巡检专用 LLM Provider",
         "type": "string",
         "default": "",
-        "hint": "建议选择与主会话不同的 Provider（例如 totoken/gpt-5.4）。留空则回退到该群当前主模型。",
+        "hint": "仅在 patrol_session_mode=isolated_provider 时生效；shared_main_session 模式直接复用主会话当前模型与 KV Cache。",
         "_special": "select_provider"
       },
       "patrol_prompt_mode": {

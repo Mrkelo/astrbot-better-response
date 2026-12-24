@@ -207,6 +207,45 @@ class BetterResponsePlugin(Star):
         except Exception:
             return False
 
+    @classmethod
+    def _extract_group_id(cls, event: AstrMessageEvent) -> str:
+        """Extract group_id from normal events AND AgentWakeupEvent (where message_obj.group_id is empty)."""
+        gid = ""
+        if hasattr(event, "get_group_id"):
+            try:
+                gid = str(event.get_group_id() or "").strip()
+            except Exception:
+                gid = ""
+        if gid:
+            return gid
+        if hasattr(event, "get_extra"):
+            direct_gid = event.get_extra("_br_direct_group_id")
+            if direct_gid:
+                return str(direct_gid).strip()
+            meta = event.get_extra("agent_metadata", {})
+            if isinstance(meta, dict) and meta.get("br_group_id"):
+                return str(meta["br_group_id"]).strip()
+        if cls._is_group_event(event):
+            session = getattr(event, "session", None)
+            if session is not None and getattr(session, "session_id", None):
+                return str(session.session_id).split("_")[-1].strip()
+            umo = str(getattr(event, "unified_msg_origin", "") or "")
+            if ":GroupMessage:" in umo:
+                return umo.split(":GroupMessage:", 1)[1].split("_")[-1].strip()
+        return ""
+
+    @staticmethod
+    def _extract_trace_id(event: AstrMessageEvent) -> str | None:
+        if not hasattr(event, "get_extra"):
+            return None
+        tid = event.get_extra("_br_trace_id")
+        if tid:
+            return str(tid)
+        meta = event.get_extra("agent_metadata", {})
+        if isinstance(meta, dict) and meta.get("br_trace_id"):
+            return str(meta["br_trace_id"])
+        return None
+
     async def _caption_image_best_effort(self, umo: str, image_comp: Any) -> str:
         try:
             core_cfg = self.context.get_config(umo=umo) if hasattr(self.context, "get_config") else {}
@@ -432,16 +471,16 @@ class BetterResponsePlugin(Star):
         event: AstrMessageEvent,
         req: ProviderRequest,
     ) -> None:
-        """Inject <NOREPLY> prompt and optional skip_reply tool into direct group LLM requests."""
+        """Inject <NOREPLY> prompt and optional skip_reply tool into direct & shared-patrol requests."""
         if not self._is_group_event(event):
             return
-        group_id = str(event.get_group_id() or "").strip()
+        group_id = self._extract_group_id(event)
         if not group_id or not self.config_manager.is_group_allowed(group_id):
             return
 
         g = self.config_manager.global_config
         gcfg = self.config_manager.get_group_config(group_id)
-        trace_id = event.get_extra("_br_trace_id") if hasattr(event, "get_extra") else None
+        trace_id = self._extract_trace_id(event)
         current_sys = str(getattr(req, "system_prompt", "") or "")
         injected_parts: list[str] = []
 
@@ -472,7 +511,7 @@ class BetterResponsePlugin(Star):
         if injected_parts or tool_injected:
             self.debug_logger.debug(
                 "noreply",
-                f"已向直接唤醒 LLM 请求注入静默能力 (token={g.noreply_token}, skip_reply_tool={tool_injected})",
+                f"已向群聊主会话 LLM 请求注入静默能力 (token={g.noreply_token}, skip_reply_tool={tool_injected})",
                 group_id=group_id,
                 trace_id=trace_id,
                 payload={
@@ -488,16 +527,16 @@ class BetterResponsePlugin(Star):
         event: AstrMessageEvent,
         resp: LLMResponse,
     ) -> None:
-        """Intercept <NOREPLY> or skip_reply tool flag before downstream plugins (e.g. meme_manager)."""
+        """Intercept <NOREPLY> or skip_reply tool flag before downstream plugins & history commit."""
         if resp is None or not self._is_group_event(event):
             return
-        group_id = str(event.get_group_id() or "").strip()
+        group_id = self._extract_group_id(event)
         if not group_id or not self.config_manager.is_group_allowed(group_id):
             return
 
         g = self.config_manager.global_config
         raw_text = str(getattr(resp, "completion_text", "") or "")
-        trace_id = event.get_extra("_br_trace_id") if hasattr(event, "get_extra") else None
+        trace_id = self._extract_trace_id(event)
         flagged_by_tool = (
             bool(event.get_extra("_br_noreply", False)) if hasattr(event, "get_extra") else False
         )
@@ -509,8 +548,15 @@ class BetterResponsePlugin(Star):
             if hasattr(event, "set_extra"):
                 event.set_extra("_br_noreply", True)
             resp.completion_text = ""
-            # Mark cursor read for the triggering message so patrol won't re-answer it
+            # Stop event right here so session._finish_turn skips save_agent_history()
+            # (zero silent-turn history pollution while keeping KV prefix hot!)
+            if hasattr(event, "stop_event"):
+                event.stop_event()
             cached_seq = event.get_extra("_br_cached_seq") if hasattr(event, "get_extra") else None
+            if cached_seq is None and hasattr(event, "get_extra"):
+                meta = event.get_extra("agent_metadata", {})
+                if isinstance(meta, dict):
+                    cached_seq = meta.get("br_snapshot_seq")
             if cached_seq is not None:
                 try:
                     await self.cache_store.mark_read(group_id, up_to_seq=int(cached_seq))
@@ -519,7 +565,7 @@ class BetterResponsePlugin(Star):
             reason_tag = "skip_reply工具" if flagged_by_tool else g.noreply_token
             self.debug_logger.debug(
                 "noreply",
-                f"on_llm_response 命中静默 ({reason_tag})，已清空文本并标记静默",
+                f"on_llm_response 命中静默 ({reason_tag})，已清空文本并阻断落库与发送",
                 group_id=group_id,
                 trace_id=trace_id,
                 payload={
@@ -545,7 +591,7 @@ class BetterResponsePlugin(Star):
         """Final barrier before meme_manager(99999) and RespondStage."""
         if not self._is_group_event(event):
             return
-        group_id = str(event.get_group_id() or "").strip()
+        group_id = self._extract_group_id(event)
         if not group_id or not self.config_manager.is_group_allowed(group_id):
             return
 
@@ -564,7 +610,7 @@ class BetterResponsePlugin(Star):
             if hasattr(event, "clear_result"):
                 event.clear_result()
             event.stop_event()
-            trace_id = event.get_extra("_br_trace_id") if hasattr(event, "get_extra") else None
+            trace_id = self._extract_trace_id(event)
             self.debug_logger.debug(
                 "noreply",
                 "on_decorating_result 已清空结果链并 stop_event()，零内容发往 QQ",
@@ -575,14 +621,12 @@ class BetterResponsePlugin(Star):
 
     @filter.after_message_sent()
     async def after_direct_message_sent(self, event: AstrMessageEvent) -> None:
-        """Record bot's direct-channel reply into SQLite cache (role='self') and advance cursor."""
+        """Record bot's direct/shared-patrol reply into SQLite cache (role='self') and advance cursor."""
         if not self._is_group_event(event):
             return
         if hasattr(event, "get_extra") and event.get_extra("_br_noreply", False):
             return
-        group_id = (
-            event.get_extra("_br_direct_group_id") if hasattr(event, "get_extra") else None
-        ) or str(event.get_group_id() or "").strip()
+        group_id = self._extract_group_id(event)
         if not group_id or not self.config_manager.is_group_allowed(group_id):
             return
         # Avoid double recording command replies (e.g. /br status)
@@ -608,10 +652,10 @@ class BetterResponsePlugin(Star):
         )
         try:
             saved, _ = await self.cache_store.append_message(self_msg, mark_self_as_read=True)
-            trace_id = event.get_extra("_br_trace_id") if hasattr(event, "get_extra") else None
+            trace_id = self._extract_trace_id(event)
             self.debug_logger.debug(
                 "noreply",
-                f"直接唤醒回复已回写 SQLite 缓存 seq=#{saved.seq}",
+                f"主会话回复已回写 SQLite 缓存 seq=#{saved.seq}",
                 group_id=group_id,
                 trace_id=trace_id,
                 payload={"text": sent_text[:200]},
@@ -636,7 +680,7 @@ class BetterResponsePlugin(Star):
         lines = [
             "=== Better Response 状态 ===",
             f"总开关: {'开' if g.enabled else '关'} | 巡检调度: {'暂停' if self.scheduler.paused else ('运行中' if self.scheduler.running else '未启动')}",
-            f"全局巡检模型: {g.patrol_provider_id or '(回退主模型)'} | 提示词模式: {g.patrol_prompt_mode}",
+            f"全局巡检模式: {g.patrol_session_mode} | 独立模型: {g.patrol_provider_id or '(回退主模型)'} | 提示词模式: {g.patrol_prompt_mode}",
             f"SQLite 缓存: {self.cache_store.db_path}",
             f"Debug 模式: {'开' if self.debug_logger.enabled else '关'} | 日志目录: {self.debug_logger.log_dir}",
             f"多Bot轮数硬上限: {'开 (' + str(g.max_consecutive_bot_turns) + ')' if g.enable_bot_loop_limit else '关 (LLM自主决定)'}",
@@ -646,11 +690,11 @@ class BetterResponsePlugin(Star):
             gcfg = self.config_manager.get_group_config(st.group_id)
             rem = self.scheduler.get_next_patrol_remaining(st.group_id)
             rem_str = f"{rem}s" if rem is not None else "待排期"
+            mode_label = "共享主会话" if gcfg.patrol_session_mode == "shared_main_session" else f"独立:{gcfg.patrol_provider_id or '主模型'}"
             lines.append(
                 f"- 群 {st.group_id}: 未读={st.unread_count}, 连续Bot轮={st.consecutive_bot_turns}, "
                 f"巡检={'开' if gcfg.patrol_enabled else '关'}({gcfg.patrol_interval_seconds}s, 下次:{rem_str}), "
-                f"模型={gcfg.patrol_provider_id or '主模型'}, 模式={gcfg.patrol_prompt_mode}, "
-                f"读限={gcfg.default_read_limit}/{gcfg.max_read_limit}"
+                f"会话={mode_label}, 读限={gcfg.default_read_limit}/{gcfg.max_read_limit}"
             )
         yield event.plain_result("\n".join(lines))
 

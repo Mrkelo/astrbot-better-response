@@ -14,10 +14,10 @@
    - `group_messages` 与 `group_states`（游标、冷却、连续 Bot 轮数）在同一事务内原子提交。
    - 预建 `(sender_id, epoch DESC)` 与 `(group_id, sender_id, epoch DESC)` 复合索引，方便后续扩展「按特定用户 ID 召回历史聊天信息」。
    - 支持配置**单次读取默认条数 (`default_read_limit`)、最大条目硬上限 (`max_read_limit`)、字符数上限 (`max_read_chars`)** 及自动过期清理。
-3. **分群独立动态定时巡检 + 独立模型防 KV Cache 冲刷**
-   - 在 AstrBot WebUI 中通过原生下拉框（`_special: "select_provider"`）为巡检选择独立模型 Provider（例如 `totoken/gpt-5.4`），隔离主会话模型（如本地 `qwen4`），**避免巡检请求冲刷主会话的 KV / Prefix Cache**。
-   - 支持 **3 种巡检提示词模式**：`reuse_persona`（复用现有灵魂人格提示词）、`custom`（完全独立提示词）、`hybrid`（灵魂 + 独立追加）。
-   - 支持全局默认 < WebUI 分群覆写 < `/br group set` 运行时热更新三层配置，修改单群间隔、模型、提示词模式或条目限制后即时生效、无需重启。
+3. **分群独立动态定时巡检（双模式，保护本地主模型 KV Cache）**
+   - **`shared_main_session`（默认，推荐同模型）**：通过 AstrBot 4.30.0 原生 `context.agent.run_turn` 共用当前群主会话、相同 `System Prompt` 与工具列表，将未读缓存附在末尾 `user` 增量中以命中 Prefix/KV Cache、避免反复 Prefill；当 LLM 选择沉默（`skip_reply` / `<NOREPLY>`）时自动阻止写入主会话历史，零污染上下文。
+   - **`isolated_provider`（独立模型）**：在 AstrBot WebUI 中通过原生下拉框（`_special: "select_provider"`）选择独立模型 Provider，并支持 `reuse_persona` / `custom` / `hybrid` 3 种提示词模式与专用 4 工具循环。
+   - 支持全局默认 < WebUI 分群覆写 < `/br group set` 运行时热更新三层配置，修改单群模式、间隔、模型或条目限制后即时生效、无需重启。
 4. **消息发送工具化 + 可选多 Bot 轮数护栏**
    - 为定时巡检提供 `list_group_caches`、`read_group_messages`、`send_group_message`（支持引用 `reply_to_msg_id` 与 `@` 成员）、`skip_reply` 四个专用工具；普通文本不自动外发，不调用发送工具即完全静默且不污染主会话历史。
    - **多 Bot 连续轮数硬上限 (`enable_bot_loop_limit`) 默认关闭**：默认完全由 LLM 自主通过 `<NOREPLY>` 或 `skip_reply` 决定何时结束多 Bot 对话，需要硬兜底时可在 WebUI 或 `/br group set` 随时开启。

@@ -133,6 +133,7 @@ def test_patrol_runner_independent_provider_send_and_silent(tmp_path: Path) -> N
         mgr = GroupConfigManager(
             {
                 "patrol": {
+                    "patrol_session_mode": "isolated_provider",
                     "patrol_provider_id": "totoken/gpt-5.4",
                     "sync_patrol_to_conversation": True,
                 },
@@ -272,7 +273,12 @@ def test_per_group_scheduler_independent_intervals_and_reschedule(tmp_path: Path
         dlog = PluginDebugLogger(tmp_path / "logs", enabled=False)
         mgr = GroupConfigManager(
             {
-                "patrol": {"patrol_interval_seconds": 100, "patrol_jitter_seconds": 0, "patrol_provider_id": "totoken/gpt-5.4"},
+                "patrol": {
+                    "patrol_session_mode": "isolated_provider",
+                    "patrol_interval_seconds": 100,
+                    "patrol_jitter_seconds": 0,
+                    "patrol_provider_id": "totoken/gpt-5.4",
+                },
                 "guard": {"min_reply_interval_seconds": 0},
             },
             tmp_path,
@@ -363,4 +369,152 @@ def test_tool_parameters_conform_to_json_schema(tmp_path: Path) -> None:
         assert isinstance(tool.parameters["required"], list)
         for req_key in tool.parameters["required"]:
             assert req_key in tool.parameters["properties"]
+
+
+def test_shared_main_session_patrol_speaks_skips_and_preserves_cursor_on_error(tmp_path: Path) -> None:
+    class _FakeRunEvent:
+        def __init__(self, suppressed: bool = False, skip_reason: str = "") -> None:
+            self._extras: dict[str, Any] = {
+                "_br_noreply": suppressed,
+                "_br_skip_reason": skip_reason,
+            }
+            self._stopped = suppressed
+
+        def get_extra(self, key: str, default: Any = None) -> Any:
+            return self._extras.get(key, default)
+
+        def is_stopped(self) -> bool:
+            return self._stopped
+
+    class _FakeAgentRun:
+        def __init__(self, event: _FakeRunEvent, result_obj: Any) -> None:
+            self._event = event
+            self._result = result_obj
+
+        async def result(self) -> Any:
+            return self._result
+
+    class _FakeAgentService:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+            self.next_behavior: tuple[bool, str, Any] = (False, "", None)
+
+        async def run_turn(
+            self,
+            *,
+            umo: str,
+            input_message: Any,
+            send_to_user: bool = True,
+            metadata: dict[str, Any] | None = None,
+            **kwargs: Any,
+        ) -> _FakeAgentRun:
+            self.calls.append(
+                {
+                    "umo": umo,
+                    "text": input_message[0].text,
+                    "send_to_user": send_to_user,
+                    "metadata": metadata,
+                }
+            )
+            suppressed, reason, err = self.next_behavior
+            ev = _FakeRunEvent(suppressed=suppressed, skip_reason=reason)
+            res = type(
+                "_TurnResult",
+                (),
+                {
+                    "status": "failed" if err else "completed",
+                    "error": err,
+                    "content": () if suppressed or err else ("hello",),
+                },
+            )()
+            return _FakeAgentRun(ev, res)
+
+    async def _run() -> None:
+        store = SQLiteGroupCacheStore(tmp_path / "cache")
+        await store.initialize()
+        dlog = PluginDebugLogger(tmp_path / "logs", enabled=True)
+        mgr = GroupConfigManager(
+            {
+                "patrol": {"patrol_session_mode": "shared_main_session"},
+                "cache": {"default_read_limit": 2, "max_read_limit": 2},
+                "guard": {"min_reply_interval_seconds": 0},
+            },
+            tmp_path,
+        )
+        ctx = _FakeContext(lambda _e, _t: asyncio.sleep(0))
+        ctx.agent = _FakeAgentService()
+        runner = AutonomousPatrolRunner(
+            context=ctx, cache_store=store, config_manager=mgr, debug_logger=dlog
+        )
+        try:
+            for i in range(1, 4):
+                await store.append_message(
+                    CachedMessage(
+                        group_id="100",
+                        umo="default:GroupMessage:100",
+                        sender_id=f"u{i}",
+                        sender_name=f"群友{i}",
+                        role="user",
+                        text=f"共享巡检测试-{i}",
+                        ts="2026-12-24T21:10:00+08:00",
+                        epoch=1000.0 + i,
+                    )
+                )
+
+            # 1. Silent via skip_reply / <NOREPLY>
+            ctx.agent.next_behavior = (True, "无关闲聊", None)
+            out1 = await runner.run_group_patrol("100")
+            assert out1.executed is True
+            assert out1.provider_id == "main_session"
+            assert out1.reason == "skipped"
+            assert out1.sent_count == 0
+            assert out1.skipped is True
+            assert ctx.agent.calls[0]["send_to_user"] is True
+            assert "返回 2/3 条（limit=2）" in ctx.agent.calls[0]["text"]
+            assert ctx.agent.calls[0]["metadata"]["br_shared_patrol"] is True
+            st1 = await store.get_group_state("100")
+            assert st1 is not None and st1.unread_count == 0
+
+            # 2. Speaks
+            await store.append_message(
+                CachedMessage(
+                    group_id="100",
+                    umo="default:GroupMessage:100",
+                    sender_id="u4",
+                    sender_name="群友4",
+                    role="user",
+                    text="谁知道明天放不放假？",
+                    ts="2026-12-24T21:11:00+08:00",
+                    epoch=1100.0,
+                )
+            )
+            ctx.agent.next_behavior = (False, "", None)
+            out2 = await runner.run_group_patrol("100")
+            assert out2.reason == "sent"
+            assert out2.sent_count == 1
+            st2 = await store.get_group_state("100")
+            assert st2 is not None and st2.unread_count == 0
+
+            # 3. Error preserves unread cursor
+            await store.append_message(
+                CachedMessage(
+                    group_id="100",
+                    umo="default:GroupMessage:100",
+                    sender_id="u5",
+                    sender_name="群友5",
+                    role="user",
+                    text="这条出错时不能吞掉",
+                    ts="2026-12-24T21:12:00+08:00",
+                    epoch=1200.0,
+                )
+            )
+            ctx.agent.next_behavior = (False, "", "backend timeout")
+            out3 = await runner.run_group_patrol("100")
+            assert out3.reason == "provider_error"
+            st3 = await store.get_group_state("100")
+            assert st3 is not None and st3.unread_count == 1
+        finally:
+            await store.close()
+
+    asyncio.run(_run())
 
