@@ -1,0 +1,277 @@
+{
+  "routing": {
+    "description": "群消息路由与接管范围",
+    "type": "object",
+    "hint": "控制插件接管哪些群聊。建议同时在 AstrBot 全局设置中关闭内置「主动回复 (active_reply)」。",
+    "items": {
+      "enabled": {
+        "description": "启用插件总开关",
+        "type": "bool",
+        "default": true,
+        "hint": "关闭后插件不再接管群消息路由与定时巡检。"
+      },
+      "group_whitelist": {
+        "description": "接管群白名单（留空跟随 AstrBot 全局白名单）",
+        "type": "list",
+        "default": [],
+        "hint": "填写纯群号字符串，例如 1064282315。留空表示处理所有进入管道的群聊。"
+      },
+      "group_blacklist": {
+        "description": "排除群黑名单",
+        "type": "list",
+        "default": [],
+        "hint": "填入不希望由本插件接管的群号。"
+      },
+      "pass_through_commands": {
+        "description": "放行斜杠指令与已注册命令",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后 /help、/new、/表情管理 等命令不会被本插件截断或记入群聊缓存。"
+      }
+    }
+  },
+  "noreply": {
+    "description": "直接唤醒（@Bot / 唤醒词）<NOREPLY> 静默拦截",
+    "type": "object",
+    "hint": "被 @ 或命中唤醒词时保留 AstrBot 原生直接回复通道；若模型输出 <NOREPLY> 则彻底静默不发往 QQ。",
+    "items": {
+      "noreply_token": {
+        "description": "静默标记",
+        "type": "string",
+        "default": "<NOREPLY>",
+        "hint": "LLM 输出该标记时插件将拦截回复与表情包等后续装饰器。"
+      },
+      "noreply_match_mode": {
+        "description": "静默标记匹配模式",
+        "type": "string",
+        "default": "contains",
+        "options": [
+          "contains",
+          "strict"
+        ],
+        "hint": "contains：回复任意位置包含标记即静默；strict：仅当整条输出（去空白/反引号后）为该标记时静默。"
+      },
+      "inject_noreply_prompt": {
+        "description": "直接唤醒时注入 <NOREPLY> 说明",
+        "type": "bool",
+        "default": true,
+        "hint": "在群聊直接唤醒请求中向 system_prompt 追加静默规则提示。"
+      },
+      "direct_noreply_prompt": {
+        "description": "直接唤醒静默规则提示词",
+        "type": "text",
+        "default": "你正在参与 QQ 群聊。你可以直接正常回复；如果你判断当前无需回复（例如对话已自然结束、对方只是客套、话题与你无关、或群内其他 Bot 正在循环礼貌寒暄），请只输出 <NOREPLY>（不要输出任何其他文字），系统将保持沉默不向群里发送任何消息。",
+        "hint": "仅当 inject_noreply_prompt 开启时追加到群聊直接唤醒的 system_prompt。"
+      }
+    }
+  },
+  "cache": {
+    "description": "SQLite 群消息缓存目录与读取限制",
+    "type": "object",
+    "hint": "使用 Python 内置 SQLite (WAL 模式) 持久化所有群聊消息，并预建 sender_id 索引以便后续扩展。",
+    "items": {
+      "cache_dir": {
+        "description": "缓存目录路径",
+        "type": "string",
+        "default": "",
+        "hint": "留空默认使用插件数据目录 data/plugin_data/astrbot_plugin_better_response/group_cache。"
+      },
+      "cache_retention_days": {
+        "description": "消息缓存保留天数",
+        "type": "int",
+        "default": 7,
+        "hint": "每天自动清理超过该天数的历史缓存记录。"
+      },
+      "default_read_limit": {
+        "description": "单次读取缓存默认条目数",
+        "type": "int",
+        "default": 30,
+        "hint": "LLM 调用 read_group_messages 或 /br read 未传 limit 时默认返回的条目数。"
+      },
+      "max_read_limit": {
+        "description": "单次读取缓存最大条目硬上限",
+        "type": "int",
+        "default": 100,
+        "hint": "无论 LLM 传入多大的 limit，都会强制钳位在该上限以内，防止撑爆上下文。"
+      },
+      "max_read_chars": {
+        "description": "单次读取返回文本最大字符数",
+        "type": "int",
+        "default": 12000,
+        "hint": "超出字符上限时优先保留最新消息并在顶部提示截断。"
+      },
+      "enable_image_caption": {
+        "description": "缓存群图片时生成视觉描述",
+        "type": "bool",
+        "default": false,
+        "hint": "关闭时仅记录 [图片] 占位以节省本地推理资源；开启后将复用 AstrBot 配置的图片描述模型异步补全描述。"
+      }
+    }
+  },
+  "patrol": {
+    "description": "定时自主巡检与独立 LLM 隔离（全局默认，支持分群动态覆写）",
+    "type": "object",
+    "hint": "推荐在下方下拉框选择与主会话不同的模型 Provider（如 totoken/gpt-5.4），避免巡检请求冲刷本地主模型的 KV/Prefix Cache。",
+    "items": {
+      "patrol_enabled": {
+        "description": "启用定时自主巡检",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后后台按群独立周期扫描未读缓存并唤醒 LLM 自主决策是否发言。"
+      },
+      "patrol_interval_seconds": {
+        "description": "默认巡检间隔（秒）",
+        "type": "int",
+        "default": 60,
+        "hint": "每个群的默认巡检周期，最低 10 秒；可用 /br group set 为单个群动态调整。"
+      },
+      "patrol_jitter_seconds": {
+        "description": "巡检随机抖动（秒）",
+        "type": "int",
+        "default": 10,
+        "hint": "在间隔基础上增减随机抖动，让发言节奏更自然。"
+      },
+      "patrol_provider_id": {
+        "description": "巡检专用 LLM 模型 Provider（防冲刷主会话 KV Cache）",
+        "type": "string",
+        "default": "",
+        "hint": "建议选择与主会话不同的 Provider（例如 totoken/gpt-5.4）。留空则回退到该群当前主模型。",
+        "_special": "select_provider"
+      },
+      "patrol_prompt_mode": {
+        "description": "巡检提示词模式",
+        "type": "string",
+        "default": "reuse_persona",
+        "options": [
+          "reuse_persona",
+          "custom",
+          "hybrid"
+        ],
+        "hint": "reuse_persona：复用当前/指定灵魂人格提示词；custom：完全使用独立巡检提示词；hybrid：灵魂提示词 + 独立巡检提示词。"
+      },
+      "patrol_persona_id": {
+        "description": "巡检复用的人格（留空自动取该群当前人格）",
+        "type": "string",
+        "default": "",
+        "hint": "仅在 reuse_persona 或 hybrid 模式下生效。",
+        "_special": "select_persona"
+      },
+      "patrol_custom_prompt": {
+        "description": "独立巡检提示词",
+        "type": "text",
+        "default": "你正在定期查看 QQ 群聊的未读缓存记录。请先调用 read_group_messages 查看群内最新聊天内容，判断当前是否需要你主动插话或回应。\n准则：\n1. 只有在话题有趣、有人求助、或自然适合你参与时才调用 send_group_message 发言；\n2. 严禁为了刷存在感强行接话；若群里在闲聊与你无关的话题、对话已自然结束、或有其他 Bot 正在互相客套，请调用 skip_reply 保持沉默；\n3. 你的普通文本输出不会发给群友，只有调用 send_group_message 才会真正发送消息。",
+        "hint": "在 custom 模式下作为完整角色/决策提示词；在 hybrid 模式下追加到灵魂提示词之后。"
+      },
+      "patrol_max_steps": {
+        "description": "单次巡检最大工具调用步数",
+        "type": "int",
+        "default": 6,
+        "hint": "防止模型在工具循环中陷入死循环。"
+      },
+      "patrol_include_conversation_context": {
+        "description": "巡检时附带主会话近期上下文",
+        "type": "bool",
+        "default": false,
+        "hint": "默认关闭以节省 Token 并保持巡检轻量；开启后将附带主会话最近若干轮消息。"
+      },
+      "patrol_conversation_turns": {
+        "description": "附带主会话上下文轮数",
+        "type": "int",
+        "default": 6,
+        "hint": "仅当 patrol_include_conversation_context 开启时生效。"
+      },
+      "sync_patrol_to_conversation": {
+        "description": "巡检实际发言后同步写入原生会话",
+        "type": "bool",
+        "default": true,
+        "hint": "仅当本轮调用了 send_group_message 时才将精简摘要与发言写入原生 conversations；静默巡检永不污染主会话。"
+      },
+      "reuse_active_llm_tools": {
+        "description": "巡检回合同时挂载其他已启用 LLM 工具",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后巡检 LLM 也可调用联网搜索等其他插件注册的 LLM 工具。"
+      }
+    }
+  },
+  "guard": {
+    "description": "防刷屏冷却与可选多 Bot 轮数上限",
+    "type": "object",
+    "hint": "默认不限制多 Bot 互聊轮数，交由 LLM 自主判断是否结束会话；需要硬兜底时可随时开启。",
+    "items": {
+      "other_bot_ids": {
+        "description": "已知其他 Bot 的 QQ 号列表",
+        "type": "list",
+        "default": [],
+        "hint": "填入群里其他机器人的 QQ 号，缓存中会自动标注为 [其他Bot] 供 LLM 判断。"
+      },
+      "enable_bot_loop_limit": {
+        "description": "启用多 Bot 连续轮数硬上限（默认关闭）",
+        "type": "bool",
+        "default": false,
+        "hint": "关闭时完全由 LLM 自主决定何时停止对话；开启后达到 max_consecutive_bot_turns 将强制拦截直到有真实人类发言。"
+      },
+      "max_consecutive_bot_turns": {
+        "description": "多 Bot 最大连续交互轮数",
+        "type": "int",
+        "default": 3,
+        "hint": "仅在 enable_bot_loop_limit 开启时生效；0 表示彻底不回应其他 Bot。"
+      },
+      "min_reply_interval_seconds": {
+        "description": "同群巡检最小发言冷却（秒）",
+        "type": "int",
+        "default": 20,
+        "hint": "同一群两次主动发言之间的最小间隔时间。"
+      },
+      "max_sends_per_turn": {
+        "description": "单次巡检最多允许发送条数",
+        "type": "int",
+        "default": 2,
+        "hint": "单次巡检回合最多允许调用 send_group_message 的次数，防止连续刷屏。"
+      }
+    }
+  },
+  "debug": {
+    "description": "Debug 调试开关与持久化日志",
+    "type": "object",
+    "hint": "独立于 AstrBot 全局日志级别，开启后强制将全链路排查日志写入文件（密钥自动脱敏）。",
+    "items": {
+      "debug_mode": {
+        "description": "开启 Debug 排查日志",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后详细记录路由分流、<NOREPLY> 拦截、巡检决策与每次工具调用到日志文件，也可通过 /br debug on 实时热切换。"
+      },
+      "debug_log_dir": {
+        "description": "Debug 日志存储目录",
+        "type": "string",
+        "default": "",
+        "hint": "留空默认使用 data/plugin_data/astrbot_plugin_better_response/logs。"
+      },
+      "debug_log_retention_days": {
+        "description": "Debug 日志保留天数",
+        "type": "int",
+        "default": 7,
+        "hint": "自动清理超过指定天数的旧日志文件。"
+      },
+      "debug_log_max_mb": {
+        "description": "单个日志文件上限（MB）",
+        "type": "int",
+        "default": 20,
+        "hint": "超过该大小时自动滚动备份，防止写满磁盘。"
+      },
+      "debug_log_prompt_payload": {
+        "description": "记录完整 Prompt 与工具载荷",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后在 Debug 日志中保存巡检 Prompt 摘要、工具入参/返回与 LLM 原始输出（自动脱敏敏感键）。"
+      }
+    }
+  },
+  "group_overrides_json": {
+    "description": "分群独立配置覆写（JSON）",
+    "type": "text",
+    "default": "{}",
+    "hint": "按群号覆盖任意分群参数，例如 {\"1064282315\": {\"patrol_interval_seconds\": 45, \"patrol_prompt_mode\": \"custom\", \"patrol_provider_id\": \"totoken/gpt-5.4\"}}。也可直接使用 /br group set 动态修改（优先级高于此处）。"
+  }
+}

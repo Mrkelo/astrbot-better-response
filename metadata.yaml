@@ -1,0 +1,8 @@
+name: astrbot_plugin_better_response
+display_name: Better Response 自主群聊
+desc: 全量群聊消息路由与 SQLite 缓存、支持 <NOREPLY> 自主静默、分群动态定时巡检（独立 Provider 隔离主会话 KV Cache）及工具化群消息发送。
+short_desc: 让 LLM 自主决定群聊回复与沉默，支持 SQLite 群缓存与独立模型定时巡检。
+version: "0.1.0"
+author: Mrkelo
+repo: "https://github.com/Mrkelo/astrbot-better-response"
+category: utility

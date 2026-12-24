@@ -1,0 +1,335 @@
+"""Autonomous single-group patrol runner powered by AstrBot 4.30.0 tool_loop_agent."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from ..storage.cache_store import SQLiteGroupCacheStore
+from ..storage.models import GroupState
+from ..tools.group_tools import PatrolTurnTracker, build_patrol_toolset
+from .config_manager import EffectiveGroupConfig, GroupConfigManager
+from .debug_logger import PluginDebugLogger
+from .guard import can_trigger_patrol
+from .prompt_builder import build_patrol_system_prompt
+
+try:
+    from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+    from astrbot.core.platform.message_session import MessageSession
+except Exception:  # pragma: no cover - local unit test fallback
+    AgentWakeupEvent = None  # type: ignore[assignment]
+    MessageSession = None  # type: ignore[assignment]
+
+
+@dataclass(slots=True)
+class PatrolRunOutcome:
+    group_id: str
+    trace_id: str
+    executed: bool
+    reason: str
+    provider_id: str = ""
+    sent_count: int = 0
+    skipped: bool = False
+    skip_reason: str = ""
+    elapsed_ms: float = 0.0
+
+
+class AutonomousPatrolRunner:
+    """Executes one isolated autonomous patrol turn for a single group."""
+
+    def __init__(
+        self,
+        *,
+        context: Any,
+        cache_store: SQLiteGroupCacheStore,
+        config_manager: GroupConfigManager,
+        debug_logger: PluginDebugLogger,
+    ) -> None:
+        self.context = context
+        self.cache_store = cache_store
+        self.config_manager = config_manager
+        self.debug_logger = debug_logger
+
+    async def _resolve_provider_id(self, umo: str, cfg: EffectiveGroupConfig) -> str:
+        """Prefer per-group / global independent patrol_provider_id to protect main KV cache."""
+        if cfg.patrol_provider_id:
+            return cfg.patrol_provider_id
+        # Fallback to group's current main provider if user left patrol_provider_id empty
+        if hasattr(self.context, "get_using_provider_async"):
+            prov = await self.context.get_using_provider_async(umo=umo)
+        elif hasattr(self.context, "get_using_provider"):
+            prov = self.context.get_using_provider(umo=umo)
+        else:
+            prov = None
+        if prov is None:
+            return ""
+        if hasattr(prov, "meta"):
+            try:
+                return str(prov.meta().id)
+            except Exception:
+                pass
+        return str(getattr(prov, "id", "") or "")
+
+    def _build_wakeup_event(self, umo: str, prompt: str) -> Any:
+        if AgentWakeupEvent is None or MessageSession is None:
+            # Lightweight fallback object for unit tests without AstrBot runtime
+            return type(
+                "_MockWakeupEvent",
+                (),
+                {
+                    "unified_msg_origin": umo,
+                    "message_str": prompt,
+                    "get_result": lambda self: None,
+                },
+            )()
+        session = MessageSession.from_str(umo)
+        platform = self.context.get_platform_inst(session.platform_id)
+        if platform is None:
+            raise RuntimeError(f"Platform adapter {session.platform_id!r} not found for umo={umo}")
+        return AgentWakeupEvent(
+            context=self.context,
+            session=session,
+            platform_meta=platform.meta(),
+            prompt=prompt,
+            source="plugin",
+            source_id="astrbot_plugin_better_response",
+        )
+
+    async def _load_optional_conversation_contexts(
+        self, umo: str, cfg: EffectiveGroupConfig
+    ) -> list[dict[str, Any]]:
+        if not cfg.patrol_include_conversation_context:
+            return []
+        conv_mgr = getattr(self.context, "conversations", None) or getattr(
+            self.context, "conversation_manager", None
+        )
+        if conv_mgr is None:
+            return []
+        try:
+            cid = await conv_mgr.get_curr_conversation_id(umo)
+            if not cid:
+                return []
+            conv = await conv_mgr.get_conversation(umo, cid)
+            if conv is None:
+                return []
+            raw_history = getattr(conv, "history", None)
+            if isinstance(raw_history, str):
+                messages = json.loads(raw_history)
+            elif isinstance(raw_history, list):
+                messages = raw_history
+            else:
+                return []
+            max_msgs = max(2, cfg.patrol_conversation_turns * 2)
+            cleaned: list[dict[str, Any]] = []
+            for item in messages[-max_msgs:]:
+                if isinstance(item, dict) and item.get("role") in ("user", "assistant"):
+                    cleaned.append({"role": item["role"], "content": str(item.get("content", ""))})
+            return cleaned
+        except Exception as exc:
+            self.debug_logger.error(
+                "patrol",
+                f"加载主会话历史失败，已降级为空上下文: {exc}",
+                group_id=cfg.group_id,
+                exc=exc,
+            )
+            return []
+
+    async def _sync_reply_to_conversation(
+        self,
+        umo: str,
+        cfg: EffectiveGroupConfig,
+        tracker: PatrolTurnTracker,
+    ) -> None:
+        if not cfg.sync_patrol_to_conversation or not tracker.sent_messages:
+            return
+        conv_mgr = getattr(self.context, "conversations", None) or getattr(
+            self.context, "conversation_manager", None
+        )
+        if conv_mgr is None or not hasattr(conv_mgr, "add_message_pair"):
+            return
+        try:
+            cid = await conv_mgr.get_curr_conversation_id(umo)
+            if not cid and hasattr(conv_mgr, "new_conversation"):
+                cid = await conv_mgr.new_conversation(umo)
+            if not cid:
+                return
+            context_excerpt = "\n".join(tracker.read_summary_lines[-8:]) or f"群 {cfg.group_id} 近期消息"
+            user_msg = {
+                "role": "user",
+                "content": f"[群聊巡检摘要]\n{context_excerpt}",
+            }
+            assistant_msg = {
+                "role": "assistant",
+                "content": "\n".join(tracker.sent_messages),
+            }
+            await conv_mgr.add_message_pair(cid, user_msg, assistant_msg)
+            self.debug_logger.debug(
+                "patrol",
+                f"已将本轮 {len(tracker.sent_messages)} 条主动发言同步到原生会话 cid={cid}",
+                group_id=cfg.group_id,
+                trace_id=tracker.trace_id,
+            )
+        except Exception as exc:
+            self.debug_logger.error(
+                "patrol",
+                f"同步巡检发言到原生会话失败: {exc}",
+                group_id=cfg.group_id,
+                trace_id=tracker.trace_id,
+                exc=exc,
+            )
+
+    def _collect_extra_tools(self, cfg: EffectiveGroupConfig) -> list[Any]:
+        if not cfg.reuse_active_llm_tools:
+            return []
+        try:
+            mgr = self.context.get_llm_tool_manager()
+            return list(getattr(mgr, "func_list", []) or [])
+        except Exception:
+            return []
+
+    async def run_group_patrol(
+        self,
+        group_id: str,
+        *,
+        force: bool = False,
+        bot_self_id: str = "bot",
+        bot_self_name: str = "bot",
+    ) -> PatrolRunOutcome:
+        """Run one patrol cycle for `group_id`. Returns outcome without raising."""
+        gid = str(group_id).strip()
+        trace_id = self.debug_logger.new_trace_id()
+        t0 = time.monotonic()
+
+        state: GroupState | None = await self.cache_store.get_group_state(gid)
+        if state is None:
+            return PatrolRunOutcome(gid, trace_id, False, "group_not_in_cache")
+
+        cfg = self.config_manager.get_group_config(gid)
+        has_human_unread = await self.cache_store.has_human_unread(gid)
+
+        if not force:
+            decision = can_trigger_patrol(state, cfg, has_human_unread=has_human_unread)
+            if not decision.allowed:
+                self.debug_logger.debug(
+                    "patrol",
+                    f"前置检查跳过: {decision.reason}",
+                    group_id=gid,
+                    trace_id=trace_id,
+                    payload={
+                        "unread": state.unread_count,
+                        "consecutive_bot_turns": state.consecutive_bot_turns,
+                        "has_human_unread": has_human_unread,
+                    },
+                )
+                return PatrolRunOutcome(gid, trace_id, False, decision.reason)
+
+        provider_id = await self._resolve_provider_id(state.umo, cfg)
+        if not provider_id:
+            self.debug_logger.warning(
+                "patrol",
+                "未找到可用的巡检 LLM Provider，跳过本次巡检",
+                group_id=gid,
+                trace_id=trace_id,
+            )
+            return PatrolRunOutcome(gid, trace_id, False, "no_provider_available")
+
+        snapshot_seq = state.last_seq
+        tracker = PatrolTurnTracker(target_group_id=gid, trace_id=trace_id)
+        system_prompt, prompt_meta = await build_patrol_system_prompt(self.context, state.umo, cfg)
+        contexts = await self._load_optional_conversation_contexts(state.umo, cfg)
+        extra_tools = self._collect_extra_tools(cfg)
+        toolset = build_patrol_toolset(
+            context=self.context,
+            cache_store=self.cache_store,
+            config_manager=self.config_manager,
+            debug_logger=self.debug_logger,
+            tracker=tracker,
+            target_group_id=gid,
+            target_umo=state.umo,
+            has_human_unread=has_human_unread,
+            bot_self_id=bot_self_id,
+            bot_self_name=bot_self_name,
+            extra_tools=extra_tools,
+        )
+
+        user_prompt = (
+            f"当前巡检目标群号：{gid}（未读消息数：{state.unread_count}，是否有@：{state.unread_has_mention}）。\n"
+            f"请先调用 read_group_messages(group_id=\"{gid}\") 查看最新聊天记录，"
+            f"再自主决定调用 send_group_message 发言，或调用 skip_reply 保持沉默。"
+        )
+
+        self.debug_logger.debug(
+            "patrol",
+            f"开始自主巡检 provider={provider_id} mode={cfg.patrol_prompt_mode} unread={state.unread_count}",
+            group_id=gid,
+            trace_id=trace_id,
+            payload={
+                "provider_id": provider_id,
+                "prompt_meta": prompt_meta,
+                "max_steps": cfg.patrol_max_steps,
+                "default_read_limit": cfg.default_read_limit,
+                "max_read_limit": cfg.max_read_limit,
+                "system_prompt_preview": system_prompt[:500],
+            },
+            is_prompt_payload=True,
+        )
+
+        try:
+            wakeup_event = self._build_wakeup_event(state.umo, user_prompt)
+            llm_resp = await self.context.tool_loop_agent(
+                event=wakeup_event,
+                chat_provider_id=provider_id,
+                prompt=user_prompt,
+                tools=toolset,
+                system_prompt=system_prompt,
+                contexts=contexts or None,
+                max_steps=cfg.patrol_max_steps,
+            )
+            final_text = str(getattr(llm_resp, "completion_text", "") or "")
+        except Exception as exc:
+            elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+            self.debug_logger.error(
+                "llm_turn",
+                f"巡检 LLM 执行异常 ({elapsed_ms}ms): {exc}",
+                group_id=gid,
+                trace_id=trace_id,
+                exc=exc,
+                payload={"provider_id": provider_id},
+            )
+            return PatrolRunOutcome(
+                gid, trace_id, True, f"error:{type(exc).__name__}", provider_id=provider_id, elapsed_ms=elapsed_ms
+            )
+
+        # Advance cursor up to the snapshot we observed so processed messages aren't re-evaluated.
+        await self.cache_store.mark_read(gid, up_to_seq=snapshot_seq)
+        await self._sync_reply_to_conversation(state.umo, cfg, tracker)
+
+        elapsed_ms = round((time.monotonic() - t0) * 1000, 1)
+        self.debug_logger.debug(
+            "llm_turn",
+            f"巡检完成 ({elapsed_ms}ms) sent={len(tracker.sent_messages)} skipped={tracker.skipped}",
+            group_id=gid,
+            trace_id=trace_id,
+            payload={
+                "provider_id": provider_id,
+                "sent_count": len(tracker.sent_messages),
+                "skipped": tracker.skipped,
+                "skip_reason": tracker.skip_reason,
+                "tool_events": tracker.tool_events,
+                "final_text": final_text[:500],
+            },
+            is_prompt_payload=True,
+        )
+        return PatrolRunOutcome(
+            group_id=gid,
+            trace_id=trace_id,
+            executed=True,
+            reason="sent" if tracker.sent_messages else ("skipped" if tracker.skipped else "silent_no_tool"),
+            provider_id=provider_id,
+            sent_count=len(tracker.sent_messages),
+            skipped=tracker.skipped,
+            skip_reason=tracker.skip_reason,
+            elapsed_ms=elapsed_ms,
+        )

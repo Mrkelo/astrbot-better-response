@@ -1,13 +1,63 @@
 # astrbot-better-response
 
-为 AstrBot 开发的群聊自主回复与防循环插件（继续复用 OneBot 渠道与原生会话管理）。
+为 **AstrBot 4.30.0**（OneBot `aiocqhttp` 渠道）开发的自主群聊回复与防多 Bot 循环插件，完整保留原有消息渠道、人格设定与会话管理。
 
-## 背景与目标
+## 核心功能
 
-- 解决 AstrBot 默认「每触发一次就强制 LLM 必回」的问题，让 LLM 可以自主选择回复或保持沉默。
-- 解决群聊内多个 Bot 互相触发导致无限循环回复的问题。
-- 适配目标：`AstrBot 4.30.0`（`aiocqhttp` / OneBot 反向 WS）。
+1. **双通道群消息路由**
+   - **唤醒词 / `@Bot`（直接响应通道）**：保留 AstrBot 原生直接回复流水线（防止 LLM 漏调发消息工具导致哑火，无缝兼容 `meme_manager` 等插件），同时在 `priority=100000`（高于 `meme_manager` 的 `99999`）拦截 **`<NOREPLY>`**——只要模型输出 `<NOREPLY>`，插件彻底清空结果并阻止发送，不返回任何消息或表情包。
+   - **普通群聊（缓存 + 静默通道）**：放行 `/指令` 与其他高优先级插件（如链接解析），将全部普通群聊消息落盘缓存并阻断默认强制回复，交给定时自主巡检决策。
+2. **SQLite (WAL) 群消息缓存目录**
+   - 使用 Python 内置 `sqlite3`（WAL 模式，零额外依赖、低内存），在可配置缓存目录落盘 `<cache_dir>/group_messages.db`。
+   - `group_messages` 与 `group_states`（游标、冷却、连续 Bot 轮数）在同一事务内原子提交。
+   - 预建 `(sender_id, epoch DESC)` 与 `(group_id, sender_id, epoch DESC)` 复合索引，方便后续扩展「按特定用户 ID 召回历史聊天信息」。
+   - 支持配置**单次读取默认条数 (`default_read_limit`)、最大条目硬上限 (`max_read_limit`)、字符数上限 (`max_read_chars`)** 及自动过期清理。
+3. **分群独立动态定时巡检 + 独立模型防 KV Cache 冲刷**
+   - 在 AstrBot WebUI 中通过原生下拉框（`_special: "select_provider"`）为巡检选择独立模型 Provider（例如 `totoken/gpt-5.4`），隔离主会话模型（如本地 `qwen4`），**避免巡检请求冲刷主会话的 KV / Prefix Cache**。
+   - 支持 **3 种巡检提示词模式**：`reuse_persona`（复用现有灵魂人格提示词）、`custom`（完全独立提示词）、`hybrid`（灵魂 + 独立追加）。
+   - 支持全局默认 < WebUI 分群覆写 < `/br group set` 运行时热更新三层配置，修改单群间隔、模型、提示词模式或条目限制后即时生效、无需重启。
+4. **消息发送工具化 + 可选多 Bot 轮数护栏**
+   - 为定时巡检提供 `list_group_caches`、`read_group_messages`、`send_group_message`（支持引用 `reply_to_msg_id` 与 `@` 成员）、`skip_reply` 四个专用工具；普通文本不自动外发，不调用发送工具即完全静默且不污染主会话历史。
+   - **多 Bot 连续轮数硬上限 (`enable_bot_loop_limit`) 默认关闭**：默认完全由 LLM 自主通过 `<NOREPLY>` 或 `skip_reply` 决定何时结束多 Bot 对话，需要硬兜底时可在 WebUI 或 `/br group set` 随时开启。
+5. **独立 Debug 开关与持久化日志**
+   - 独立于 AstrBot 全局 `log_level`，开启 `debug_mode`（或 `/br debug on`）后自动按天/大小轮转记录全链路决策轨迹到 `<debug_log_dir>/better_response-YYYY-MM-DD.log`（自动脱敏 `api_key` / `token`）；`ERROR` / `WARNING` 级别日志始终落盘。
 
-## 状态
+## 安装与部署
 
-仓库初始化中，具体功能需求与架构待确认。
+1. 在 AstrBot 插件目录克隆本仓库（或直接在 AstrBot WebUI「从 GitHub 仓库安装插件」填入仓库地址）：
+   ```bash
+   cd /data/AstrBot/plugins
+   git clone https://github.com/Mrkelo/astrbot-better-response.git
+   ```
+2. **重要**：在 AstrBot WebUI 中**关闭内置「主动回复 (`provider_ltm_settings.active_reply`)」**，防止内置 40% 概率主动回复在更高优先级抢先触发。
+3. 在插件配置页按需配置：
+   - **巡检专用 LLM Provider**：下拉选择独立模型（如 `totoken/gpt-5.4`）以保护主会话 KV Cache；
+   - **缓存读取限制**：调整 `default_read_limit` / `max_read_limit` / `max_read_chars`；
+   - **Debug 开关**：排查问题时开启 `debug_mode` 或执行 `/br debug on`。
+
+## 管理员指令 (`/br`)
+
+仅 AstrBot 管理员可用：
+
+- `/br status`：查看插件运行状态、SQLite 缓存路径、Debug 日志路径及各群未读数/下次巡检倒计时
+- `/br patrol [群号]`：立即手动触发一次指定群（或当前群）的自主巡检
+- `/br read [群号] [条数]`：查看指定群最近缓存记录（受该群条目上限约束）
+- `/br reset [群号]`：推进游标至最新并清零冷却与连续 Bot 轮数
+- `/br toggle`：全局暂停/恢复定时巡检
+- `/br debug [on|off|status|tail [行数]]`：热开关 Debug 模式、查看日志路径或输出最近调试日志
+- `/br group list`：查看所有配置了分群覆写的群
+- `/br group show [群号]`：查看该群当前生效的完整配置与来源（`global` / `webui` / `runtime`）
+- `/br group set <群号> <配置项> <值>`：动态热更新单群配置（立即生效并持久化）
+  - 示例：`/br group set 1064282315 patrol_interval_seconds 45`
+  - 示例：`/br group set 1064282315 patrol_provider_id totoken/gpt-5.4`
+  - 示例：`/br group set 1064282315 patrol_prompt_mode custom`
+  - 示例：`/br group set 1064282315 max_read_limit 60`
+  - 示例：`/br group set 1064282315 enable_bot_loop_limit true`
+- `/br group prompt <群号> <独立提示词>`：快捷设置该群独立巡检提示词（支持含空格多词文本）
+- `/br group reset <群号> [配置项]`：重置单群某项或全部动态覆写
+
+## 本地单元测试
+
+```bash
+python -m pytest -v tests/
+```

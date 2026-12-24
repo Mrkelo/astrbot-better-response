@@ -1,0 +1,225 @@
+"""Tests for <NOREPLY> matcher, main plugin routing, priority hooks, and /br commands."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from astrbot_better_response.core.noreply import should_suppress_reply
+from astrbot_better_response.main import BetterResponsePlugin, MessageType
+
+
+@dataclass
+class _Plain:
+    text: str
+
+
+@dataclass
+class _At:
+    qq: str
+
+
+@dataclass
+class _Reply:
+    id: str
+
+
+@dataclass
+class _Result:
+    chain: list[Any] = field(default_factory=list)
+
+
+class _MockEvent:
+    def __init__(
+        self,
+        *,
+        group_id: str = "1064282315",
+        sender_id: str = "203410836",
+        sender_name: str = "小明",
+        self_id: str = "999999",
+        text: str = "大家好",
+        is_at_or_wake: bool = False,
+        components: list[Any] | None = None,
+        parsed_params: dict[str, Any] | None = None,
+        msg_id: str = "m100",
+    ) -> None:
+        self._group_id = group_id
+        self._sender_id = sender_id
+        self._sender_name = sender_name
+        self._self_id = self_id
+        self.message_str = text
+        self.unified_msg_origin = f"default:GroupMessage:{group_id}"
+        self.is_at_or_wake_command = is_at_or_wake
+        self._components = components if components is not None else [_Plain(text)]
+        self._extras: dict[str, Any] = {}
+        if parsed_params:
+            self._extras["handlers_parsed_params"] = parsed_params
+        self._stopped = False
+        self._has_send_oper = False
+        self._result: _Result | None = None
+        self.message_obj = type("_MsgObj", (), {"message_id": msg_id})()
+
+    def get_message_type(self) -> str:
+        return MessageType.GROUP_MESSAGE
+
+    def get_group_id(self) -> str:
+        return self._group_id
+
+    def get_sender_id(self) -> str:
+        return self._sender_id
+
+    def get_sender_name(self) -> str:
+        return self._sender_name
+
+    def get_self_id(self) -> str:
+        return self._self_id
+
+    def get_messages(self) -> list[Any]:
+        return list(self._components)
+
+    def get_extra(self, key: str, default: Any = None) -> Any:
+        return self._extras.get(key, default)
+
+    def set_extra(self, key: str, value: Any) -> None:
+        self._extras[key] = value
+
+    def stop_event(self) -> None:
+        self._stopped = True
+
+    def is_stopped(self) -> bool:
+        return self._stopped
+
+    def set_result(self, res: _Result) -> None:
+        self._result = res
+
+    def get_result(self) -> _Result | None:
+        return self._result
+
+    def clear_result(self) -> None:
+        self._result = None
+
+    def plain_result(self, text: str) -> str:
+        return text
+
+
+class _DummyReq:
+    def __init__(self, system_prompt: str = "基础人设") -> None:
+        self.system_prompt = system_prompt
+
+
+class _DummyResp:
+    def __init__(self, completion_text: str) -> None:
+        self.completion_text = completion_text
+
+
+class _DummyContext:
+    def get_config(self, umo: str | None = None) -> dict[str, Any]:
+        return {"provider_ltm_settings": {"active_reply": {"enable": True}}}
+
+
+def test_noreply_matcher_variants() -> None:
+    assert should_suppress_reply("<NOREPLY>", mode="strict") is True
+    assert should_suppress_reply("  `<noreply>`  ", mode="strict") is True
+    assert should_suppress_reply("```\n<NO_REPLY>\n```", mode="strict") is True
+    assert should_suppress_reply("好的没问题", mode="strict") is False
+    assert should_suppress_reply("思考后决定 <NOREPLY>", mode="strict") is False
+    assert should_suppress_reply("思考后决定 <NOREPLY>", mode="contains") is True
+    assert should_suppress_reply("正常回复内容", mode="contains") is False
+
+
+def test_routing_direct_wake_and_noreply_suppression_end_to_end(tmp_path: Path) -> None:
+    async def _run() -> None:
+        plugin = BetterResponsePlugin(
+            _DummyContext(),
+            config={
+                "routing": {"enabled": True},
+                "noreply": {"noreply_token": "<NOREPLY>", "noreply_match_mode": "contains"},
+                "debug": {"debug_mode": True},
+            },
+            data_dir=tmp_path,
+        )
+        await plugin.initialize()
+        try:
+            # 0. Startup check logged active_reply warning
+            assert any("active_reply" in line for line in plugin.debug_logger.tail(20))
+
+            # 1. Command passes through untouched and is NOT stopped or cached
+            cmd_ev = _MockEvent(text="/help", parsed_params={"builtin_help": {}})
+            await plugin.on_group_message(cmd_ev)
+            assert cmd_ev.is_stopped() is False
+            assert await plugin.cache_store.get_group_state("1064282315") is None
+
+            # 2. Normal group message is cached AND stopped (no forced reply!)
+            normal_ev = _MockEvent(text="今晚吃什么", is_at_or_wake=False)
+            await plugin.on_group_message(normal_ev)
+            assert normal_ev.is_stopped() is True
+            st = await plugin.cache_store.get_group_state("1064282315")
+            assert st is not None and st.unread_count == 1
+
+            # 3. Direct @Bot message is cached AND NOT stopped (flows to native direct reply)
+            wake_ev = _MockEvent(
+                text="阿罗娜 帮我看看",
+                is_at_or_wake=True,
+                components=[_At(qq="999999"), _Plain("阿罗娜 帮我看看")],
+            )
+            await plugin.on_group_message(wake_ev)
+            assert wake_ev.is_stopped() is False
+
+            # 3a. on_llm_request injects <NOREPLY> instruction
+            req = _DummyReq("你是阿罗娜")
+            await plugin.on_llm_request_inject_noreply(wake_ev, req)
+            assert "<NOREPLY>" in req.system_prompt
+
+            # 3b. If LLM outputs <NOREPLY>, on_llm_response + on_decorating_result suppress completely
+            resp_silent = _DummyResp("  <NOREPLY>  ")
+            await plugin.on_llm_response_check_noreply(wake_ev, resp_silent)
+            assert resp_silent.completion_text == ""
+            assert wake_ev.get_extra("_br_noreply") is True
+
+            wake_ev.set_result(_Result(chain=[_Plain("<NOREPLY>")]))
+            await plugin.on_decorating_result_suppress(wake_ev)
+            assert wake_ev.get_result() is None
+            assert wake_ev.is_stopped() is True
+
+            # 4. Direct @Bot normal reply is NOT suppressed and written back as role='self'
+            wake_ev2 = _MockEvent(text="阿罗娜 早安", is_at_or_wake=True)
+            await plugin.on_group_message(wake_ev2)
+            resp_ok = _DummyResp("老师早安呀！")
+            await plugin.on_llm_response_check_noreply(wake_ev2, resp_ok)
+            assert resp_ok.completion_text == "老师早安呀！"
+            wake_ev2.set_result(_Result(chain=[_Plain("老师早安呀！")]))
+            await plugin.on_decorating_result_suppress(wake_ev2)
+            assert wake_ev2.is_stopped() is False
+            await plugin.after_direct_message_sent(wake_ev2)
+
+            all_msgs = await plugin.cache_store.read_messages("1064282315", only_unread=False, limit=20)
+            assert all_msgs.messages[-1].role == "self"
+            assert all_msgs.messages[-1].text == "老师早安呀！"
+
+            # 5. Test /br group set + /br debug commands
+            set_ev = _MockEvent(
+                text="/br group set 1064282315 patrol_provider_id totoken/gpt-5.4"
+            )
+            out_set = [msg async for msg in plugin.cmd_group(set_ev)]
+            assert "totoken/gpt-5.4" in out_set[0]
+            assert plugin.config_manager.get_group_config("1064282315").patrol_provider_id == "totoken/gpt-5.4"
+
+            prompt_ev = _MockEvent(
+                text="/br group prompt 1064282315 你是本群专属 独立观察员"
+            )
+            out_prompt = [msg async for msg in plugin.cmd_group(prompt_ev)]
+            assert "patrol_custom_prompt" in out_prompt[0]
+            assert (
+                plugin.config_manager.get_group_config("1064282315").patrol_custom_prompt
+                == "你是本群专属 独立观察员"
+            )
+
+            dbg_tail_ev = _MockEvent(text="/br debug tail 5")
+            out_tail = [msg async for msg in plugin.cmd_debug(dbg_tail_ev, action="tail", lines=5)]
+            assert len(out_tail) == 1 and "better_response" not in out_tail[0] or "{" in out_tail[0]
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(_run())
