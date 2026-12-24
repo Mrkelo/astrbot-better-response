@@ -80,6 +80,11 @@ def test_validation_and_read_limit_clamping(tmp_path: Path) -> None:
         mgr.set_group_override("100", "patrol_interval_seconds", "5")  # below min 10
     with pytest.raises(ValueError):
         mgr.set_group_override("100", "patrol_prompt_mode", "invalid_mode")
+    with pytest.raises(ValueError):
+        mgr.set_group_override("100", "quiet_hours", "25:00-08:00")
+
+    mgr.set_group_override("100", "quiet_hours", "23:00-08:00, 12:30~14:00")
+    assert mgr.get_group_config("100").quiet_hours == ["23:00-08:00", "12:30-14:00"]
 
     # default_read_limit should automatically clamp to max_read_limit
     mgr.set_group_override("100", "max_read_limit", 15)

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from ..storage.models import GroupState
 
 from .config_manager import EffectiveGroupConfig
+from .time_window import check_patrol_time_window
 
 
 @dataclass(slots=True, frozen=True)
@@ -72,6 +73,16 @@ def can_trigger_patrol(
         return GuardDecision(False, "no_unread_messages")
 
     now = now_epoch if now_epoch is not None else time.time()
+    time_allowed, time_reason = check_patrol_time_window(
+        quiet_hours_enabled=cfg.quiet_hours_enabled,
+        quiet_hours=cfg.quiet_hours,
+        patrol_active_hours=cfg.patrol_active_hours,
+        timezone_name=cfg.quiet_hours_timezone,
+        now_epoch=now,
+    )
+    if not time_allowed:
+        return GuardDecision(False, time_reason)
+
     if cfg.min_reply_interval_seconds > 0 and state.last_bot_reply_epoch > 0:
         elapsed = now - state.last_bot_reply_epoch
         if elapsed < cfg.min_reply_interval_seconds:

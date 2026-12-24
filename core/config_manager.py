@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .time_window import parse_time_ranges
+
 DEFAULT_DIRECT_NOREPLY_PROMPT = (
     "你正在参与 QQ 群聊。你可以直接正常回复；如果你判断当前无需回复"
     "（例如对话已自然结束、对方只是客套、话题与你无关、或群内其他 Bot 正在循环礼貌寒暄），"
@@ -99,6 +101,13 @@ def _parse_str(value: Any, _field_name: str) -> str:
     return "" if value is None else str(value).strip()
 
 
+def _parse_time_range_list(value: Any, field_name: str) -> list[str]:
+    items = _parse_str_list(value, field_name)
+    if not items:
+        return []
+    return [rng.raw for rng in parse_time_ranges(items)]
+
+
 # Field spec for per-group overrides: field_name -> validator(value) -> typed value
 GROUP_OVERRIDE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "enabled": lambda v: _parse_bool(v, "enabled"),
@@ -108,6 +117,10 @@ GROUP_OVERRIDE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "shared_patrol_prompt": lambda v: "" if v is None else str(v),
     "patrol_interval_seconds": lambda v: _parse_int(v, "patrol_interval_seconds", min_value=10, max_value=86400),
     "patrol_jitter_seconds": lambda v: _parse_int(v, "patrol_jitter_seconds", min_value=0, max_value=3600),
+    "patrol_active_hours": lambda v: _parse_time_range_list(v, "patrol_active_hours"),
+    "quiet_hours_enabled": lambda v: _parse_bool(v, "quiet_hours_enabled"),
+    "quiet_hours": lambda v: _parse_time_range_list(v, "quiet_hours"),
+    "quiet_hours_timezone": lambda v: _parse_str(v, "quiet_hours_timezone"),
     "patrol_provider_id": lambda v: _parse_str(v, "patrol_provider_id"),
     "patrol_prompt_mode": lambda v: _parse_enum(v, "patrol_prompt_mode", VALID_PROMPT_MODES),
     "patrol_persona_id": lambda v: _parse_str(v, "patrol_persona_id"),
@@ -161,6 +174,10 @@ class GlobalPluginConfig:
     shared_patrol_prompt: str = DEFAULT_SHARED_PATROL_PROMPT
     patrol_interval_seconds: int = 60
     patrol_jitter_seconds: int = 10
+    patrol_active_hours: list[str] = field(default_factory=list)
+    quiet_hours_enabled: bool = False
+    quiet_hours: list[str] = field(default_factory=lambda: ["00:00-08:00"])
+    quiet_hours_timezone: str = ""
     patrol_provider_id: str = ""
     patrol_prompt_mode: str = "reuse_persona"
     patrol_persona_id: str = ""
@@ -201,6 +218,10 @@ class EffectiveGroupConfig:
     shared_patrol_prompt: str
     patrol_interval_seconds: int
     patrol_jitter_seconds: int
+    patrol_active_hours: list[str]
+    quiet_hours_enabled: bool
+    quiet_hours: list[str]
+    quiet_hours_timezone: str
     patrol_provider_id: str
     patrol_prompt_mode: str
     patrol_persona_id: str
@@ -335,6 +356,22 @@ def parse_global_config(raw: dict[str, Any] | None) -> GlobalPluginConfig:
         "patrol_jitter_seconds",
         min_value=0,
         max_value=3600,
+    )
+    cfg.patrol_active_hours = _parse_time_range_list(
+        _lookup_nested(data, "patrol", "patrol_active_hours", cfg.patrol_active_hours),
+        "patrol_active_hours",
+    )
+    cfg.quiet_hours_enabled = _parse_bool(
+        _lookup_nested(data, "patrol", "quiet_hours_enabled", cfg.quiet_hours_enabled),
+        "quiet_hours_enabled",
+    )
+    cfg.quiet_hours = _parse_time_range_list(
+        _lookup_nested(data, "patrol", "quiet_hours", cfg.quiet_hours),
+        "quiet_hours",
+    )
+    cfg.quiet_hours_timezone = _parse_str(
+        _lookup_nested(data, "patrol", "quiet_hours_timezone", cfg.quiet_hours_timezone),
+        "quiet_hours_timezone",
     )
     cfg.patrol_provider_id = _parse_str(
         _lookup_nested(data, "patrol", "patrol_provider_id", cfg.patrol_provider_id),
@@ -561,6 +598,10 @@ class GroupConfigManager:
             "shared_patrol_prompt": g.shared_patrol_prompt,
             "patrol_interval_seconds": g.patrol_interval_seconds,
             "patrol_jitter_seconds": g.patrol_jitter_seconds,
+            "patrol_active_hours": list(g.patrol_active_hours),
+            "quiet_hours_enabled": g.quiet_hours_enabled,
+            "quiet_hours": list(g.quiet_hours),
+            "quiet_hours_timezone": g.quiet_hours_timezone,
             "patrol_provider_id": g.patrol_provider_id,
             "patrol_prompt_mode": g.patrol_prompt_mode,
             "patrol_persona_id": g.patrol_persona_id,

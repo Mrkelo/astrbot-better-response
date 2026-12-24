@@ -159,6 +159,32 @@
         "default": 10,
         "hint": "在间隔基础上增减随机抖动，让发言节奏更自然。"
       },
+      "patrol_active_hours": {
+        "description": "允许主动巡检时间段（留空全天允许）",
+        "type": "list",
+        "default": [],
+        "hint": "格式 HH:MM-HH:MM，支持多时段与跨午夜，例如 [\"09:00-23:00\"]。留空表示全天允许；非允许时段内消息照常缓存但不主动巡检发言。"
+      },
+      "quiet_hours_enabled": {
+        "description": "启用免打扰时段（特定时间段不主动说话）",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后在 quiet_hours 指定的时间段内跳过定时巡检（零 Token、不主动发言），群消息仍照常缓存，主动 @Bot 仍可正常响应。"
+      },
+      "quiet_hours": {
+        "description": "免打扰时段列表（不主动说话）",
+        "type": "list",
+        "default": [
+          "00:00-08:00"
+        ],
+        "hint": "格式 HH:MM-HH:MM，支持多时段与跨午夜，例如 [\"23:00-08:00\", \"12:30-14:00\"]。仅在 quiet_hours_enabled 开启时生效。"
+      },
+      "quiet_hours_timezone": {
+        "description": "巡检/免打扰时区（留空跟随系统本地时区）",
+        "type": "string",
+        "default": "",
+        "hint": "可选 IANA 时区名，如 Asia/Shanghai；留空自动使用容器本地时区。"
+      },
       "patrol_provider_id": {
         "description": "独立模式巡检专用 LLM Provider",
         "type": "string",

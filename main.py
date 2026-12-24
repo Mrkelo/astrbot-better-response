@@ -26,6 +26,7 @@ from .core.debug_logger import PluginDebugLogger
 from .core.guard import can_allow_direct_wake, classify_sender
 from .core.noreply import extract_plain_text, should_suppress_reply
 from .core.scheduler import PerGroupPatrolScheduler
+from .core.time_window import check_patrol_time_window
 from .storage.cache_store import SQLiteGroupCacheStore
 from .storage.models import CachedMessage
 from .tools.group_tools import build_direct_skip_reply_tool, clone_toolset_with_tool
@@ -691,10 +692,17 @@ class BetterResponsePlugin(Star):
             rem = self.scheduler.get_next_patrol_remaining(st.group_id)
             rem_str = f"{rem}s" if rem is not None else "待排期"
             mode_label = "共享主会话" if gcfg.patrol_session_mode == "shared_main_session" else f"独立:{gcfg.patrol_provider_id or '主模型'}"
+            tw_ok, tw_reason = check_patrol_time_window(
+                quiet_hours_enabled=gcfg.quiet_hours_enabled,
+                quiet_hours=gcfg.quiet_hours,
+                patrol_active_hours=gcfg.patrol_active_hours,
+                timezone_name=gcfg.quiet_hours_timezone,
+            )
+            tw_tag = "时段:正常" if tw_ok else f"时段:静默({tw_reason})"
             lines.append(
                 f"- 群 {st.group_id}: 未读={st.unread_count}, 连续Bot轮={st.consecutive_bot_turns}, "
                 f"巡检={'开' if gcfg.patrol_enabled else '关'}({gcfg.patrol_interval_seconds}s, 下次:{rem_str}), "
-                f"会话={mode_label}, 读限={gcfg.default_read_limit}/{gcfg.max_read_limit}"
+                f"会话={mode_label}, {tw_tag}, 读限={gcfg.default_read_limit}/{gcfg.max_read_limit}"
             )
         yield event.plain_result("\n".join(lines))
 

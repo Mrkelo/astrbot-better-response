@@ -17,7 +17,8 @@
 3. **分群独立动态定时巡检（双模式，保护本地主模型 KV Cache）**
    - **`shared_main_session`（默认，推荐同模型）**：通过 AstrBot 4.30.0 原生 `context.agent.run_turn` 共用当前群主会话、相同 `System Prompt` 与工具列表，将未读缓存附在末尾 `user` 增量中以命中 Prefix/KV Cache、避免反复 Prefill；当 LLM 选择沉默（`skip_reply` / `<NOREPLY>`）时自动阻止写入主会话历史，零污染上下文。
    - **`isolated_provider`（独立模型）**：在 AstrBot WebUI 中通过原生下拉框（`_special: "select_provider"`）选择独立模型 Provider，并支持 `reuse_persona` / `custom` / `hybrid` 3 种提示词模式与专用 4 工具循环。
-   - 支持全局默认 < WebUI 分群覆写 < `/br group set` 运行时热更新三层配置，修改单群模式、间隔、模型或条目限制后即时生效、无需重启。
+   - **`patrol_active_hours` / `quiet_hours`（巡检时段与免打扰）**：支持配置允许巡检时段（如 `["09:00-23:00"]`）与免打扰时段（如 `["23:00-08:00", "12:30-14:00"]`，支持跨午夜与多时段）；特定时间段内零 Token 跳过主动巡检，消息照常入 SQLite 缓存且不影响主动 `@Bot`。
+   - 支持全局默认 < WebUI 分群覆写 < `/br group set` 运行时热更新三层配置，修改单群模式、间隔、时段、模型或条目限制后即时生效、无需重启。
 4. **消息发送工具化 + 可选多 Bot 轮数护栏**
    - 为定时巡检提供 `list_group_caches`、`read_group_messages`、`send_group_message`（支持引用 `reply_to_msg_id` 与 `@` 成员）、`skip_reply` 四个专用工具；普通文本不自动外发，不调用发送工具即完全静默且不污染主会话历史。
    - **多 Bot 连续轮数硬上限 (`enable_bot_loop_limit`) 默认关闭**：默认完全由 LLM 自主通过 `<NOREPLY>` 或 `skip_reply` 决定何时结束多 Bot 对话，需要硬兜底时可在 WebUI 或 `/br group set` 随时开启。
@@ -56,6 +57,9 @@
   - 示例：`/br group set 1064282315 patrol_provider_id totoken/gpt-5.4`
   - 示例：`/br group set 1064282315 patrol_prompt_mode custom`
   - 示例：`/br group set 1064282315 max_read_limit 60`
+  - 示例：`/br group set 1064282315 quiet_hours_enabled true`
+  - 示例：`/br group set 1064282315 quiet_hours 23:00-08:00,12:30-14:00`
+  - 示例：`/br group set 1064282315 patrol_active_hours 09:00-23:00`
   - 示例：`/br group set 1064282315 enable_bot_loop_limit true`
 - `/br group prompt <群号> <独立提示词>`：快捷设置该群独立巡检提示词（支持含空格多词文本）
 - `/br group reset <群号> [配置项]`：重置单群某项或全部动态覆写

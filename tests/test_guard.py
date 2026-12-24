@@ -86,3 +86,59 @@ def test_enabled_bot_loop_limit_and_cooldown_and_send_cap(tmp_path: Path) -> Non
     dec_cap = can_send_in_turn(st_capped, 2, cfg, has_human_unread=True)
     assert dec_cap.allowed is False
     assert "max_sends_per_turn_reached" in dec_cap.reason
+
+
+def test_patrol_quiet_hours_and_active_hours_windows(tmp_path: Path) -> None:
+    from datetime import datetime, timezone, timedelta
+
+    tz8 = timezone(timedelta(hours=8))
+
+    def _ts(hour: int, minute: int) -> float:
+        return datetime(2026, 12, 24, hour, minute, tzinfo=tz8).timestamp()
+
+    mgr = GroupConfigManager(
+        {
+            "patrol": {
+                "quiet_hours_enabled": True,
+                "quiet_hours": ["23:00-08:00", "12:30-14:00"],
+                "patrol_active_hours": ["08:00-23:30"],
+                "quiet_hours_timezone": "Asia/Shanghai",
+            },
+            "guard": {"min_reply_interval_seconds": 0},
+        },
+        tmp_path,
+    )
+    cfg = mgr.get_group_config("100")
+    st = GroupState(
+        group_id="100",
+        umo="default:GroupMessage:100",
+        last_seq=5,
+        last_read_seq=3,
+    )
+
+    # 02:30 -> outside patrol_active_hours (and inside quiet_hours)
+    d1 = can_trigger_patrol(st, cfg, has_human_unread=True, now_epoch=_ts(2, 30))
+    assert d1.allowed is False
+    assert "outside_patrol_active_hours" in d1.reason
+
+    # 23:15 -> inside patrol_active_hours (08:00-23:30), blocked by midnight-wrapping quiet_hours (23:00-08:00)
+    d2 = can_trigger_patrol(st, cfg, has_human_unread=True, now_epoch=_ts(23, 15))
+    assert d2.allowed is False
+    assert "quiet_hours_active" in d2.reason
+    assert "23:00-08:00" in d2.reason
+
+    # 13:00 -> blocked by midday nap quiet_hours (12:30-14:00)
+    d3 = can_trigger_patrol(st, cfg, has_human_unread=True, now_epoch=_ts(13, 0))
+    assert d3.allowed is False
+    assert "12:30-14:00" in d3.reason
+
+    # 08:00 (end exclusive) & 14:00 (end exclusive) & 21:15 -> allowed!
+    assert can_trigger_patrol(st, cfg, has_human_unread=True, now_epoch=_ts(8, 0)).allowed is True
+    assert can_trigger_patrol(st, cfg, has_human_unread=True, now_epoch=_ts(14, 0)).allowed is True
+    assert can_trigger_patrol(st, cfg, has_human_unread=True, now_epoch=_ts(21, 15)).allowed is True
+
+    # Disable quiet_hours per-group -> 13:00 becomes allowed
+    mgr.set_group_override("100", "quiet_hours_enabled", False)
+    cfg_off = mgr.get_group_config("100")
+    assert can_trigger_patrol(st, cfg_off, has_human_unread=True, now_epoch=_ts(13, 0)).allowed is True
+
