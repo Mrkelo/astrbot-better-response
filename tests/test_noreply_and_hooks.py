@@ -296,6 +296,7 @@ def test_direct_skip_reply_tool_toggle_and_suppression(tmp_path: Path) -> None:
             assert "skip_reply" not in req2.system_prompt
 
             # 3. AgentWakeupEvent (empty get_group_id, session_id + agent_metadata) is handled identically
+            # Even when persona system_prompt already mentions <NOREPLY> / skip_reply, plugin prompts MUST still inject once!
             plugin.config_manager.set_group_override("1064282315", "enable_skip_reply_tool", True)
             wakeup_ev = _MockEvent(group_id="", text="[群聊巡检审核]", is_at_or_wake=False)
             wakeup_ev.unified_msg_origin = "default:GroupMessage:1064282315"
@@ -304,9 +305,15 @@ def test_direct_skip_reply_tool_toggle_and_suppression(tmp_path: Path) -> None:
                 "agent_metadata",
                 {"br_shared_patrol": True, "br_group_id": "1064282315", "br_trace_id": "wake123"},
             )
-            req3 = _DummyReq("你是阿罗娜", func_tool=original_ts)
+            req3 = _DummyReq("你是阿罗娜，满三次警告后可调用 skip_reply 或输出 <NOREPLY>。", func_tool=original_ts)
             await plugin.on_llm_request_inject_noreply(wakeup_ev, req3)
             assert req3.func_tool.get_tool("skip_reply") is not None
+            assert plugin.config_manager.global_config.direct_noreply_prompt.strip() in req3.system_prompt
+            assert plugin.config_manager.global_config.skip_reply_tool_prompt.strip() in req3.system_prompt
+            # Re-running hook on same request must NOT duplicate
+            sys_once = req3.system_prompt
+            await plugin.on_llm_request_inject_noreply(wakeup_ev, req3)
+            assert req3.system_prompt == sys_once
             resp3 = _DummyResp("<NOREPLY>")
             await plugin.on_llm_response_check_noreply(wakeup_ev, resp3)
             assert resp3.completion_text == ""

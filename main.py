@@ -496,10 +496,10 @@ class BetterResponsePlugin(Star):
         injected_parts: list[str] = []
 
         if g.inject_noreply_prompt and g.direct_noreply_prompt.strip():
-            if g.noreply_token not in current_sys:
-                addon = g.direct_noreply_prompt.strip()
-                if g.noreply_token != "<NOREPLY>":
-                    addon = addon.replace("<NOREPLY>", g.noreply_token)
+            addon = g.direct_noreply_prompt.strip()
+            if g.noreply_token != "<NOREPLY>":
+                addon = addon.replace("<NOREPLY>", g.noreply_token)
+            if addon not in current_sys:
                 injected_parts.append(addon)
 
         tool_injected = False
@@ -512,7 +512,7 @@ class BetterResponsePlugin(Star):
             req.func_tool = clone_toolset_with_tool(getattr(req, "func_tool", None), skip_tool)
             tool_injected = True
             tool_prompt = (g.skip_reply_tool_prompt or "").strip()
-            if tool_prompt and "skip_reply" not in current_sys:
+            if tool_prompt and tool_prompt not in current_sys:
                 injected_parts.append(tool_prompt)
 
         if injected_parts:
