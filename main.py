@@ -333,7 +333,28 @@ class BetterResponsePlugin(Star):
                 caption = ""
                 if enable_image_caption:
                     caption = await self._caption_image_best_effort(umo, comp)
-                media.append({"type": "image", "caption": caption})
+                raw_path = str(getattr(comp, "path", "") or getattr(comp, "file", "") or "").strip()
+                raw_url = str(getattr(comp, "url", "") or "").strip()
+                saved_path = ""
+                remote_url = ""
+                # Prefer persisting already-localized image file into <cache_dir>/images/
+                for cand in (raw_path, raw_url):
+                    if cand and not cand.startswith(("http://", "https://", "base64://")):
+                        clean_cand = cand.removeprefix("file:///") if cand.startswith("file:///") else cand
+                        if Path(clean_cand).is_file():
+                            try:
+                                saved_path = await self.cache_store.cache_local_image(clean_cand)
+                            except Exception as exc:
+                                self.debug_logger.debug("route", f"复制本地图片到缓存失败: {exc}")
+                            break
+                if raw_url.startswith(("http://", "https://")):
+                    remote_url = raw_url
+                media_item: dict[str, Any] = {"type": "image", "caption": caption}
+                if saved_path:
+                    media_item["path"] = saved_path
+                if remote_url:
+                    media_item["url"] = remote_url
+                media.append(media_item)
             elif cname in ("Record", "Video", "File", "Forward", "Json", "Face"):
                 media.append({"type": cname.lower(), "caption": ""})
 

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sqlite3
 import threading
 import time
+import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +77,34 @@ class SQLiteGroupCacheStore:
     @property
     def db_path(self) -> Path:
         return self._db_path
+
+    @property
+    def images_dir(self) -> Path:
+        return self._cache_dir / "images"
+
+    async def cache_local_image(self, src_path: str) -> str:
+        """Copy a local temp image into <cache_dir>/images/YYYY-MM-DD/ so TempDirCleaner won't delete it."""
+        return await asyncio.to_thread(self._cache_local_image_sync, src_path)
+
+    def _cache_local_image_sync(self, src_path: str) -> str:
+        source = Path(src_path)
+        if not source.is_file():
+            return ""
+        # Already inside our cache directory
+        try:
+            source.resolve().relative_to(self.images_dir.resolve())
+            return str(source)
+        except (OSError, ValueError):
+            pass
+
+        day_dir = self.images_dir / datetime.now().astimezone().strftime("%Y-%m-%d")
+        day_dir.mkdir(parents=True, exist_ok=True)
+        ext = source.suffix.lower()
+        if not ext or len(ext) > 8:
+            ext = ".img"
+        dest = day_dir / f"{uuid.uuid4().hex[:16]}{ext}"
+        shutil.copy2(source, dest)
+        return str(dest)
 
     def _ensure_conn(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -452,10 +483,12 @@ class SQLiteGroupCacheStore:
             return self._row_to_state(updated) if updated is not None else None
 
     async def cleanup_expired(self, retention_days: int, *, now_epoch: float | None = None) -> int:
-        cutoff = (now_epoch if now_epoch is not None else time.time()) - max(1, int(retention_days)) * 86400
-        return await asyncio.to_thread(self._cleanup_expired_sync, cutoff)
+        now_ts = now_epoch if now_epoch is not None else time.time()
+        days = max(1, int(retention_days))
+        cutoff = now_ts - days * 86400
+        return await asyncio.to_thread(self._cleanup_expired_sync, cutoff, now_ts, days)
 
-    def _cleanup_expired_sync(self, cutoff_epoch: float) -> int:
+    def _cleanup_expired_sync(self, cutoff_epoch: float, now_ts: float, retention_days: int) -> int:
         with self._lock:
             conn = self._ensure_conn()
             cur = conn.cursor()
@@ -472,7 +505,20 @@ class SQLiteGroupCacheStore:
                     conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
                 except sqlite3.OperationalError:
                     pass
-            return deleted
+
+        # Clean expired cached image date directories outside DB lock
+        if self.images_dir.exists():
+            cutoff_date = (datetime.fromtimestamp(now_ts) - timedelta(days=retention_days)).date()
+            for child in self.images_dir.iterdir():
+                if not child.is_dir():
+                    continue
+                try:
+                    dir_date = datetime.strptime(child.name, "%Y-%m-%d").date()
+                except ValueError:
+                    continue
+                if dir_date < cutoff_date:
+                    shutil.rmtree(child, ignore_errors=True)
+        return deleted
 
     async def list_indexes(self) -> list[str]:
         return await asyncio.to_thread(self._list_indexes_sync)

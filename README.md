@@ -17,6 +17,7 @@
 3. **分群独立动态定时巡检（双模式，保护本地主模型 KV Cache）**
    - **`shared_main_session`（默认，推荐同模型）**：通过 AstrBot 4.30.0 原生 `context.agent.run_turn` 共用当前群主会话、相同 `System Prompt` 与工具列表，将未读缓存附在末尾 `user` 增量中以命中 Prefix/KV Cache、避免反复 Prefill；当 LLM 选择沉默（`skip_reply` / `<NOREPLY>`）时自动阻止写入主会话历史，零污染上下文。
    - **`isolated_provider`（独立模型）**：在 AstrBot WebUI 中通过原生下拉框（`_special: "select_provider"`）选择独立模型 Provider，并支持 `reuse_persona` / `custom` / `hybrid` 3 种提示词模式与专用 4 工具循环。
+   - **`patrol_pass_images` / `patrol_max_images`（原图直传，零图片预处理）**：默认 `true` / `4`；群消息落盘时不对图片调用视觉模型做文字预处理（仅在 `<cache_dir>/images/YYYY-MM-DD/` 缓存原图副本并随保留天数自动清理），触发巡检时若未读消息包含图片，直接将最新至多 N 张原图传入多模态模型，大幅节省 Token 与推理开销。
    - **`patrol_interval_seconds=0`（关闭定时巡检）**：时间巡检设为 `0` 即关闭定时触发，可与 `patrol_unread_threshold` 自由组合为「纯按新增条数触发」、「纯定时触发」或「定时+条数双触发」。
    - **`patrol_unread_threshold`（新增消息条数阈值触发）**：设为 `N > 0`（默认 `0` 关闭）时，当该群未读新增消息达到 `N` 条即在后台提前触发一次巡检（自带并发去重，同时仍遵守冷却时间与免打扰时段，触发后自动顺延下次定时周期）。
    - **`patrol_active_hours` / `quiet_hours`（巡检时段与免打扰）**：支持配置允许巡检时段（如 `["09:00-23:00"]`）与免打扰时段（如 `["23:00-08:00", "12:30-14:00"]`，支持跨午夜与多时段）；特定时间段内零 Token 跳过主动巡检，消息照常入 SQLite 缓存且不影响主动 `@Bot`。

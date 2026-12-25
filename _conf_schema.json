@@ -174,6 +174,21 @@
         "default": 0,
         "hint": "当该群新增未读消息达到设定条数（如 10）时，无需等待定时周期，自动在后台提前触发一次巡检（仍受冷却时间和免打扰时段约束）；支持通过 /br group set 按群动态设置。"
       },
+      "patrol_pass_images": {
+        "description": "巡检时直接传入未读原图（不做图片文字预处理）",
+        "type": "bool",
+        "default": true,
+        "hint": "开启后若未读消息包含图片，巡检时会把图片原图直接传给多模态模型查看，免去后台图片描述预处理的额外 Token 消耗。"
+      },
+      "patrol_max_images": {
+        "condition": {
+          "patrol_pass_images": true
+        },
+        "description": "单次巡检最多附带原图张数",
+        "type": "int",
+        "default": 4,
+        "hint": "防止群友连刷多图撑爆上下文；超过该数量时自动优先保留最新的 N 张原图。"
+      },
       "patrol_active_hours": {
         "description": "允许主动巡检时间段（留空全天允许）",
         "type": "list",

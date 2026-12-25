@@ -431,6 +431,7 @@ def test_shared_main_session_patrol_speaks_skips_and_preserves_cursor_on_error(t
                 {
                     "umo": umo,
                     "text": input_message[0].text,
+                    "input_message": list(input_message),
                     "send_to_user": send_to_user,
                     "metadata": metadata,
                 }
@@ -532,6 +533,127 @@ def test_shared_main_session_patrol_speaks_skips_and_preserves_cursor_on_error(t
             assert out3.reason == "provider_error"
             st3 = await store.get_group_state("100")
             assert st3 is not None and st3.unread_count == 1
+        finally:
+            await store.close()
+
+    asyncio.run(_run())
+
+
+def test_shared_main_session_passes_raw_images_capped_without_preprocessing(tmp_path: Path) -> None:
+    class _FakeRunEvent:
+        def get_extra(self, key: str, default: Any = None) -> Any:
+            return default
+
+        def is_stopped(self) -> bool:
+            return False
+
+    class _FakeAgentRun:
+        def __init__(self) -> None:
+            self._event = _FakeRunEvent()
+
+        async def result(self) -> Any:
+            return type("_Res", (), {"status": "completed", "error": None, "content": ("seen",)})()
+
+    class _CaptureAgentService:
+        def __init__(self) -> None:
+            self.inputs: list[list[Any]] = []
+
+        async def run_turn(self, *, umo: str, input_message: Any, **kwargs: Any) -> _FakeAgentRun:
+            self.inputs.append(list(input_message))
+            return _FakeAgentRun()
+
+    async def _run() -> None:
+        store = SQLiteGroupCacheStore(tmp_path / "cache")
+        await store.initialize()
+        dlog = PluginDebugLogger(tmp_path / "logs", enabled=True)
+        mgr = GroupConfigManager(
+            {
+                "patrol": {
+                    "patrol_session_mode": "shared_main_session",
+                    "patrol_pass_images": True,
+                    "patrol_max_images": 2,
+                },
+                "guard": {"min_reply_interval_seconds": 0},
+            },
+            tmp_path,
+        )
+        ctx = _FakeContext(lambda _e, _t: asyncio.sleep(0))
+        ctx.agent = _CaptureAgentService()
+        runner = AutonomousPatrolRunner(
+            context=ctx, cache_store=store, config_manager=mgr, debug_logger=dlog
+        )
+        try:
+            img1 = tmp_path / "img1.png"
+            img2 = tmp_path / "img2.png"
+            img1.write_bytes(b"1")
+            img2.write_bytes(b"2")
+
+            await store.append_message(
+                CachedMessage(
+                    group_id="100",
+                    umo="default:GroupMessage:100",
+                    sender_id="u1",
+                    sender_name="A",
+                    role="user",
+                    text="",
+                    ts="2026-12-25T08:50:01+08:00",
+                    epoch=1001.0,
+                    media=[{"type": "image", "caption": "", "path": str(img1)}],
+                )
+            )
+            await store.append_message(
+                CachedMessage(
+                    group_id="100",
+                    umo="default:GroupMessage:100",
+                    sender_id="u2",
+                    sender_name="B",
+                    role="user",
+                    text="",
+                    ts="2026-12-25T08:50:02+08:00",
+                    epoch=1002.0,
+                    media=[{"type": "image", "caption": "", "path": str(img2)}],
+                )
+            )
+            await store.append_message(
+                CachedMessage(
+                    group_id="100",
+                    umo="default:GroupMessage:100",
+                    sender_id="u3",
+                    sender_name="C",
+                    role="user",
+                    text="看图",
+                    ts="2026-12-25T08:50:03+08:00",
+                    epoch=1003.0,
+                    media=[{"type": "image", "caption": "", "url": "https://example.com/pic3.jpg"}],
+                )
+            )
+
+            await runner.run_group_patrol("100")
+            assert len(ctx.agent.inputs) == 1
+            parts = ctx.agent.inputs[0]
+            # 1 PlainInput + 2 newest ImageInputs (img2 path + pic3 url; img1 dropped due to cap=2)
+            assert len(parts) == 3
+            assert "附带 2 张未读原图" in parts[0].text
+            assert parts[1].path == str(img2) and parts[1].url is None
+            assert parts[2].url == "https://example.com/pic3.jpg" and parts[2].path is None
+
+            # With patrol_pass_images=False -> only PlainInput is sent
+            mgr.set_group_override("100", "patrol_pass_images", False)
+            await store.append_message(
+                CachedMessage(
+                    group_id="100",
+                    umo="default:GroupMessage:100",
+                    sender_id="u4",
+                    sender_name="D",
+                    role="user",
+                    text="又一张",
+                    ts="2026-12-25T08:50:04+08:00",
+                    epoch=1004.0,
+                    media=[{"type": "image", "caption": "", "path": str(img1)}],
+                )
+            )
+            await runner.run_group_patrol("100")
+            assert len(ctx.agent.inputs[1]) == 1
         finally:
             await store.close()
 

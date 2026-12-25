@@ -125,6 +125,8 @@ GROUP_OVERRIDE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "patrol_interval_seconds": lambda v: _parse_patrol_interval(v, "patrol_interval_seconds"),
     "patrol_jitter_seconds": lambda v: _parse_int(v, "patrol_jitter_seconds", min_value=0, max_value=3600),
     "patrol_unread_threshold": lambda v: _parse_int(v, "patrol_unread_threshold", min_value=0, max_value=500),
+    "patrol_pass_images": lambda v: _parse_bool(v, "patrol_pass_images"),
+    "patrol_max_images": lambda v: _parse_int(v, "patrol_max_images", min_value=0, max_value=20),
     "patrol_active_hours": lambda v: _parse_time_range_list(v, "patrol_active_hours"),
     "quiet_hours_enabled": lambda v: _parse_bool(v, "quiet_hours_enabled"),
     "quiet_hours": lambda v: _parse_time_range_list(v, "quiet_hours"),
@@ -183,6 +185,8 @@ class GlobalPluginConfig:
     patrol_interval_seconds: int = 60
     patrol_jitter_seconds: int = 10
     patrol_unread_threshold: int = 0
+    patrol_pass_images: bool = True
+    patrol_max_images: int = 4
     patrol_active_hours: list[str] = field(default_factory=list)
     quiet_hours_enabled: bool = False
     quiet_hours: list[str] = field(default_factory=lambda: ["00:00-08:00"])
@@ -228,6 +232,8 @@ class EffectiveGroupConfig:
     patrol_interval_seconds: int
     patrol_jitter_seconds: int
     patrol_unread_threshold: int
+    patrol_pass_images: bool
+    patrol_max_images: int
     patrol_active_hours: list[str]
     quiet_hours_enabled: bool
     quiet_hours: list[str]
@@ -370,6 +376,16 @@ def parse_global_config(raw: dict[str, Any] | None) -> GlobalPluginConfig:
         "patrol_unread_threshold",
         min_value=0,
         max_value=500,
+    )
+    cfg.patrol_pass_images = _parse_bool(
+        _lookup_nested(data, "patrol", "patrol_pass_images", cfg.patrol_pass_images),
+        "patrol_pass_images",
+    )
+    cfg.patrol_max_images = _parse_int(
+        _lookup_nested(data, "patrol", "patrol_max_images", cfg.patrol_max_images),
+        "patrol_max_images",
+        min_value=0,
+        max_value=20,
     )
     cfg.patrol_active_hours = _parse_time_range_list(
         _lookup_nested(data, "patrol", "patrol_active_hours", cfg.patrol_active_hours),
@@ -613,6 +629,8 @@ class GroupConfigManager:
             "patrol_interval_seconds": g.patrol_interval_seconds,
             "patrol_jitter_seconds": g.patrol_jitter_seconds,
             "patrol_unread_threshold": g.patrol_unread_threshold,
+            "patrol_pass_images": g.patrol_pass_images,
+            "patrol_max_images": g.patrol_max_images,
             "patrol_active_hours": list(g.patrol_active_hours),
             "quiet_hours_enabled": g.quiet_hours_enabled,
             "quiet_hours": list(g.quiet_hours),

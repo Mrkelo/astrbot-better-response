@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ..storage.cache_store import SQLiteGroupCacheStore
-from ..storage.models import GroupState
+from ..storage.models import CachedMessage, GroupState
 from ..tools.group_tools import PatrolTurnTracker, build_patrol_toolset
 from .config_manager import DEFAULT_SHARED_PATROL_PROMPT, EffectiveGroupConfig, GroupConfigManager
 from .debug_logger import PluginDebugLogger
@@ -16,13 +17,19 @@ from .guard import can_trigger_patrol
 from .prompt_builder import build_patrol_system_prompt
 
 try:
-    from astrbot.core.agent.input import PlainInput
+    from astrbot.core.agent.input import ImageInput, PlainInput
     from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
     from astrbot.core.platform.message_session import MessageSession
 except Exception:  # pragma: no cover - local unit test fallback
     @dataclass(frozen=True)
     class PlainInput:  # type: ignore[no-redef]
         text: str
+
+    @dataclass(frozen=True)
+    class ImageInput:  # type: ignore[no-redef]
+        path: str | None = None
+        url: str | None = None
+        text: str | None = None
 
     AgentWakeupEvent = None  # type: ignore[assignment]
     MessageSession = None  # type: ignore[assignment]
@@ -194,6 +201,37 @@ class AutonomousPatrolRunner:
         except Exception:
             return []
 
+    @staticmethod
+    def _collect_unread_images(
+        messages: list[CachedMessage],
+        *,
+        enabled: bool,
+        max_images: int,
+    ) -> list[tuple[str, str, int]]:
+        """Extract up to `max_images` newest image refs from messages.
+
+        Returns:
+            List of `(kind, ref, msg_seq)` where `kind` is `"path"` or `"url"`,
+            ordered chronologically (oldest -> newest among the kept subset).
+        """
+        if not enabled or max_images <= 0:
+            return []
+        collected: list[tuple[str, str, int]] = []
+        for msg in messages:
+            for item in msg.media:
+                if str(item.get("type", "")).lower() != "image":
+                    continue
+                local_path = str(item.get("path", "") or "").strip()
+                if local_path and Path(local_path).is_file():
+                    collected.append(("path", local_path, msg.seq))
+                    continue
+                remote_url = str(item.get("url", "") or "").strip()
+                if remote_url.startswith(("http://", "https://")):
+                    collected.append(("url", remote_url, msg.seq))
+        if len(collected) > max_images:
+            collected = collected[-max_images:]
+        return collected
+
     async def _run_shared_main_session_patrol(
         self,
         *,
@@ -224,22 +262,39 @@ class AutonomousPatrolRunner:
         if not read_res.messages:
             return PatrolRunOutcome(gid, trace_id, False, "no_unread_messages")
 
+        image_refs = self._collect_unread_images(
+            read_res.messages,
+            enabled=cfg.patrol_pass_images,
+            max_images=cfg.patrol_max_images,
+        )
         formatted_msgs = read_res.format_for_llm(max_chars=cfg.max_read_chars)
         guide = (cfg.shared_patrol_prompt or DEFAULT_SHARED_PATROL_PROMPT).strip()
         noreply_token = self.config_manager.global_config.noreply_token
         if noreply_token != "<NOREPLY>":
             guide = guide.replace("<NOREPLY>", noreply_token)
-        delta_prompt = f"{guide}\n\n{formatted_msgs}"
+        image_note = ""
+        if image_refs:
+            seq_list = ", ".join(f"seq=#{seq}" for _, _, seq in image_refs)
+            image_note = f"\n[附带 {len(image_refs)} 张未读原图，按顺序对应 {seq_list}]"
+        delta_prompt = f"{guide}{image_note}\n\n{formatted_msgs}"
+
+        input_components: list[Any] = [PlainInput(text=delta_prompt)]
+        for kind, ref, _seq in image_refs:
+            if kind == "path":
+                input_components.append(ImageInput(path=ref))
+            else:
+                input_components.append(ImageInput(url=ref))
 
         self.debug_logger.debug(
             "patrol",
-            f"开始共用主会话巡检 (shared_main_session, unread={len(read_res.messages)}/{read_res.total_matching})",
+            f"开始共用主会话巡检 (shared_main_session, unread={len(read_res.messages)}/{read_res.total_matching}, images={len(image_refs)})",
             group_id=gid,
             trace_id=trace_id,
             payload={
                 "mode": "shared_main_session",
                 "applied_limit": read_res.applied_limit,
                 "has_more": read_res.has_more,
+                "images_passed": len(image_refs),
                 "delta_preview": delta_prompt[:500],
             },
             is_prompt_payload=True,
@@ -249,7 +304,7 @@ class AutonomousPatrolRunner:
         try:
             run = await agent_svc.run_turn(
                 umo=state.umo,
-                input_message=[PlainInput(text=delta_prompt)],
+                input_message=input_components,
                 send_to_user=True,
                 metadata={
                     "br_shared_patrol": True,
@@ -403,15 +458,34 @@ class AutonomousPatrolRunner:
             extra_tools=extra_tools,
         )
 
+        # Collect recent unread raw images if enabled (no caption preprocessing!)
+        unread_for_imgs = await self.cache_store.read_messages(
+            gid,
+            only_unread=True,
+            limit=cfg.default_read_limit,
+            max_limit=cfg.max_read_limit,
+        )
+        iso_image_refs = self._collect_unread_images(
+            unread_for_imgs.messages,
+            enabled=cfg.patrol_pass_images,
+            max_images=cfg.patrol_max_images,
+        )
+        iso_image_urls = [ref for _, ref, _ in iso_image_refs]
+        iso_img_note = ""
+        if iso_image_refs:
+            seq_list = ", ".join(f"seq=#{seq}" for _, _, seq in iso_image_refs)
+            iso_img_note = f"\n本次同时直接附带了 {len(iso_image_refs)} 张最新未读原图（对应 {seq_list}）。"
+
         user_prompt = (
-            f"当前巡检目标群号：{gid}（未读消息数：{state.unread_count}，是否有@：{state.unread_has_mention}）。\n"
+            f"当前巡检目标群号：{gid}（未读消息数：{state.unread_count}，是否有@：{state.unread_has_mention}）。"
+            f"{iso_img_note}\n"
             f"请先调用 read_group_messages(group_id=\"{gid}\") 查看最新聊天记录，"
             f"再自主决定调用 send_group_message 发言，或调用 skip_reply 保持沉默。"
         )
 
         self.debug_logger.debug(
             "patrol",
-            f"开始自主巡检 provider={provider_id} mode={cfg.patrol_prompt_mode} unread={state.unread_count}",
+            f"开始自主巡检 provider={provider_id} mode={cfg.patrol_prompt_mode} unread={state.unread_count} images={len(iso_image_urls)}",
             group_id=gid,
             trace_id=trace_id,
             payload={
@@ -420,6 +494,7 @@ class AutonomousPatrolRunner:
                 "max_steps": cfg.patrol_max_steps,
                 "default_read_limit": cfg.default_read_limit,
                 "max_read_limit": cfg.max_read_limit,
+                "images_passed": len(iso_image_urls),
                 "system_prompt_preview": system_prompt[:500],
             },
             is_prompt_payload=True,
@@ -431,6 +506,7 @@ class AutonomousPatrolRunner:
                 event=wakeup_event,
                 chat_provider_id=provider_id,
                 prompt=user_prompt,
+                image_urls=iso_image_urls or None,
                 tools=toolset,
                 system_prompt=system_prompt,
                 contexts=contexts or None,

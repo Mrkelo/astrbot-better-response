@@ -148,3 +148,30 @@ def test_bot_turns_tracking_and_cleanup_expired(tmp_path: Path) -> None:
             await store.close()
 
     asyncio.run(_run())
+
+
+def test_cache_local_image_and_expired_image_dir_cleanup(tmp_path: Path) -> None:
+    async def _run() -> None:
+        store = SQLiteGroupCacheStore(tmp_path / "cache")
+        await store.initialize()
+        try:
+            src_img = tmp_path / "temp_pic.png"
+            src_img.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+            cached_path = await store.cache_local_image(str(src_img))
+            assert cached_path
+            assert Path(cached_path).is_file()
+            assert Path(cached_path).read_bytes() == b"\x89PNG\r\n\x1a\nfake"
+
+            # Create an expired date folder under images/
+            old_dir = store.images_dir / "2020-01-01"
+            old_dir.mkdir(parents=True, exist_ok=True)
+            (old_dir / "old.png").write_bytes(b"old")
+
+            await store.cleanup_expired(retention_days=7)
+            assert not old_dir.exists()
+            assert Path(cached_path).is_file()
+        finally:
+            await store.close()
+
+    asyncio.run(_run())
