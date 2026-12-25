@@ -2,6 +2,13 @@
 
 All notable changes to `astrbot_plugin_better_response` will be documented in this file.
 
+## [0.1.1] - 2026-12-25
+
+### Changed
+- 插件市场元数据 `tags` 改为中文标签（`群聊`、`自主回复`、`主动发言`、`静默拦截`、`防多Bot循环`、`SQLite缓存`、`KV缓存隔离`）。
+- 在 `metadata.yaml` 中明确声明 `support_platforms: [aiocqhttp]`（QQ / OneBot v11）。
+- 新增 GitHub Actions 自动测试、打包与 Release 发布工作流，并排除 `.github/` 目录出发布归档。
+
 ## [0.1.0] - 2026-12-25
 
 ### Added
