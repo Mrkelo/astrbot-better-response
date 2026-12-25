@@ -175,3 +175,39 @@ def test_cache_local_image_and_expired_image_dir_cleanup(tmp_path: Path) -> None
             await store.close()
 
     asyncio.run(_run())
+
+
+def test_image_cache_max_size_evicts_oldest_first(tmp_path: Path) -> None:
+    import os
+
+    async def _run() -> None:
+        store = SQLiteGroupCacheStore(tmp_path / "cache", max_image_cache_mb=1)
+        # Use a tiny 250-byte quota to verify oldest-first eviction deterministically
+        store._max_image_cache_bytes = 250
+        await store.initialize()
+        try:
+            src1 = tmp_path / "p1.png"
+            src2 = tmp_path / "p2.png"
+            src3 = tmp_path / "p3.png"
+            src1.write_bytes(b"1" * 100)
+            src2.write_bytes(b"2" * 100)
+            src3.write_bytes(b"3" * 100)
+
+            p1 = Path(await store.cache_local_image(str(src1)))
+            os.utime(p1, (1000.0, 1000.0))
+            p2 = Path(await store.cache_local_image(str(src2)))
+            os.utime(p2, (2000.0, 2000.0))
+            assert p1.exists() and p2.exists()
+
+            # 3rd image pushes total to 300 > 250 -> oldest p1 must be evicted
+            p3 = Path(await store.cache_local_image(str(src3)))
+            assert not p1.exists()
+            assert p2.exists() and p3.exists()
+
+            cnt, total = await store.get_image_cache_stats()
+            assert cnt == 2
+            assert total == 200
+        finally:
+            await store.close()
+
+    asyncio.run(_run())

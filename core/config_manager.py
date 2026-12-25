@@ -173,6 +173,7 @@ class GlobalPluginConfig:
     # cache
     cache_dir: str = ""
     cache_retention_days: int = 7
+    image_cache_max_mb: int = 50
     default_read_limit: int = 30
     max_read_limit: int = 100
     max_read_chars: int = 12000
@@ -323,6 +324,12 @@ def parse_global_config(raw: dict[str, Any] | None) -> GlobalPluginConfig:
         "cache_retention_days",
         min_value=1,
         max_value=365,
+    )
+    cfg.image_cache_max_mb = _parse_int(
+        _lookup_nested(data, "cache", "image_cache_max_mb", cfg.image_cache_max_mb),
+        "image_cache_max_mb",
+        min_value=0,
+        max_value=10240,
     )
     cfg.default_read_limit = _parse_int(
         _lookup_nested(data, "cache", "default_read_limit", cfg.default_read_limit),

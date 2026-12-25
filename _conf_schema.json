@@ -98,7 +98,13 @@
         "description": "消息缓存保留天数",
         "type": "int",
         "default": 7,
-        "hint": "每天自动清理超过该天数的历史缓存记录。"
+        "hint": "每天自动清理超过该天数的历史缓存记录与原图目录。"
+      },
+      "image_cache_max_mb": {
+        "description": "图片缓存目录最大容量（MB，0 表示不限制）",
+        "type": "int",
+        "default": 50,
+        "hint": "限制 <cache_dir>/images 目录总大小（默认 50MB）；超出时自动按时间从最旧的图片开始淘汰，避免长期占满磁盘。"
       },
       "default_read_limit": {
         "description": "单次读取缓存默认条目数",

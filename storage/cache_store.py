@@ -64,10 +64,18 @@ CREATE INDEX IF NOT EXISTS idx_gm_group_sender_epoch
 class SQLiteGroupCacheStore:
     """Thread-safe, async-friendly SQLite WAL store for group messages and patrol states."""
 
-    def __init__(self, cache_dir: Path, db_filename: str = "group_messages.db") -> None:
+    def __init__(
+        self,
+        cache_dir: Path,
+        db_filename: str = "group_messages.db",
+        *,
+        max_image_cache_mb: int = 50,
+    ) -> None:
         self._cache_dir = Path(cache_dir)
         self._db_path = self._cache_dir / db_filename
+        self._max_image_cache_bytes = max(0, int(max_image_cache_mb)) * 1024 * 1024
         self._lock = threading.Lock()
+        self._image_lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
 
     @property
@@ -103,8 +111,89 @@ class SQLiteGroupCacheStore:
         if not ext or len(ext) > 8:
             ext = ".img"
         dest = day_dir / f"{uuid.uuid4().hex[:16]}{ext}"
-        shutil.copy2(source, dest)
+        with self._image_lock:
+            shutil.copy2(source, dest)
+            # Touch dest mtime to now so FIFO/LRU eviction strictly follows cache arrival order
+            now_ts = time.time()
+            try:
+                import os
+
+                os.utime(dest, (now_ts, now_ts))
+            except OSError:
+                pass
+            if self._max_image_cache_bytes > 0:
+                self._enforce_image_cache_quota_unlocked(exclude_path=dest)
         return str(dest)
+
+    def _enforce_image_cache_quota_unlocked(self, *, exclude_path: Path | None = None) -> int:
+        """Evict oldest cached image files until total size <= _max_image_cache_bytes."""
+        if self._max_image_cache_bytes <= 0 or not self.images_dir.exists():
+            return 0
+        entries: list[tuple[float, int, Path]] = []
+        total_bytes = 0
+        exclude_resolved = exclude_path.resolve() if exclude_path is not None else None
+        for path in self.images_dir.rglob("*"):
+            if not path.is_file():
+                continue
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            total_bytes += st.st_size
+            entries.append((st.st_mtime, st.st_size, path))
+
+        if total_bytes <= self._max_image_cache_bytes:
+            return 0
+
+        # Sort oldest first
+        entries.sort(key=lambda item: (item[0], str(item[2])))
+        evicted = 0
+        touched_dirs: set[Path] = set()
+        for _mtime, size, path in entries:
+            if total_bytes <= self._max_image_cache_bytes:
+                break
+            if exclude_resolved is not None:
+                try:
+                    if path.resolve() == exclude_resolved:
+                        continue
+                except OSError:
+                    pass
+            try:
+                path.unlink()
+                total_bytes -= size
+                evicted += 1
+                touched_dirs.add(path.parent)
+            except OSError:
+                continue
+
+        # Remove any now-empty date subdirectories
+        for d in touched_dirs:
+            if d != self.images_dir:
+                try:
+                    if d.exists() and not any(d.iterdir()):
+                        d.rmdir()
+                except OSError:
+                    pass
+        return evicted
+
+    async def get_image_cache_stats(self) -> tuple[int, int]:
+        """Return (file_count, total_bytes) under <cache_dir>/images."""
+        return await asyncio.to_thread(self._get_image_cache_stats_sync)
+
+    def _get_image_cache_stats_sync(self) -> tuple[int, int]:
+        with self._image_lock:
+            if not self.images_dir.exists():
+                return (0, 0)
+            count = 0
+            total = 0
+            for path in self.images_dir.rglob("*"):
+                if path.is_file():
+                    try:
+                        total += path.stat().st_size
+                        count += 1
+                    except OSError:
+                        continue
+            return (count, total)
 
     def _ensure_conn(self) -> sqlite3.Connection:
         if self._conn is None:
@@ -506,18 +595,21 @@ class SQLiteGroupCacheStore:
                 except sqlite3.OperationalError:
                     pass
 
-        # Clean expired cached image date directories outside DB lock
-        if self.images_dir.exists():
-            cutoff_date = (datetime.fromtimestamp(now_ts) - timedelta(days=retention_days)).date()
-            for child in self.images_dir.iterdir():
-                if not child.is_dir():
-                    continue
-                try:
-                    dir_date = datetime.strptime(child.name, "%Y-%m-%d").date()
-                except ValueError:
-                    continue
-                if dir_date < cutoff_date:
-                    shutil.rmtree(child, ignore_errors=True)
+        # Clean expired cached image date directories and enforce max byte quota
+        with self._image_lock:
+            if self.images_dir.exists():
+                cutoff_date = (datetime.fromtimestamp(now_ts) - timedelta(days=retention_days)).date()
+                for child in self.images_dir.iterdir():
+                    if not child.is_dir():
+                        continue
+                    try:
+                        dir_date = datetime.strptime(child.name, "%Y-%m-%d").date()
+                    except ValueError:
+                        continue
+                    if dir_date < cutoff_date:
+                        shutil.rmtree(child, ignore_errors=True)
+            if self._max_image_cache_bytes > 0:
+                self._enforce_image_cache_quota_unlocked()
         return deleted
 
     async def list_indexes(self) -> list[str]:

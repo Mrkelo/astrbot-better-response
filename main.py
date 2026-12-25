@@ -133,7 +133,10 @@ class BetterResponsePlugin(Star):
             max_mb=gcfg.debug_log_max_mb,
             log_prompt_payload=gcfg.debug_log_prompt_payload,
         )
-        self.cache_store = SQLiteGroupCacheStore(self.config_manager.resolve_cache_dir())
+        self.cache_store = SQLiteGroupCacheStore(
+            self.config_manager.resolve_cache_dir(),
+            max_image_cache_mb=gcfg.image_cache_max_mb,
+        )
         self.patrol_runner = AutonomousPatrolRunner(
             context=self.context,
             cache_store=self.cache_store,
@@ -709,11 +712,15 @@ class BetterResponsePlugin(Star):
         await self._ensure_initialized()
         states = await self.cache_store.list_groups()
         g = self.config_manager.global_config
+        img_cnt, img_bytes = await self.cache_store.get_image_cache_stats()
+        img_mb = round(img_bytes / (1024 * 1024), 2)
+        img_cap_str = f"{g.image_cache_max_mb}MB" if g.image_cache_max_mb > 0 else "不限"
         lines = [
             "=== Better Response 状态 ===",
             f"总开关: {'开' if g.enabled else '关'} | 巡检调度: {'暂停' if self.scheduler.paused else ('运行中' if self.scheduler.running else '未启动')}",
             f"全局巡检模式: {g.patrol_session_mode} | 独立模型: {g.patrol_provider_id or '(回退主模型)'} | 提示词模式: {g.patrol_prompt_mode}",
             f"SQLite 缓存: {self.cache_store.db_path}",
+            f"图片缓存: {img_mb}MB / {img_cap_str} ({img_cnt} 张)",
             f"Debug 模式: {'开' if self.debug_logger.enabled else '关'} | 日志目录: {self.debug_logger.log_dir}",
             f"多Bot轮数硬上限: {'开 (' + str(g.max_consecutive_bot_turns) + ')' if g.enable_bot_loop_limit else '关 (LLM自主决定)'}",
             f"已缓存群数: {len(states)}",
