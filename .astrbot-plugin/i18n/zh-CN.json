@@ -1,0 +1,7 @@
+{
+  "metadata": {
+    "display_name": "Better Response 自主群聊",
+    "short_desc": "让 LLM 自主决定群聊回复与沉默，支持 SQLite 群缓存、原图直传与分群自主巡检。",
+    "desc": "为 AstrBot 打造的自主群聊回复与防多 Bot 循环插件，完整保留原有消息渠道、人格设定与会话管理。支持 @Bot 直接唤醒时的 skip_reply / <NOREPLY> 自主静默、SQLite (WAL) 群消息缓存、50MB 图片缓存上限与原图直传、保护 KV Cache 的共用主会话/独立模型双模式巡检，以及未读条数阈值、免打扰时段与独立 Debug 日志。"
+  }
+}

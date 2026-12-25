@@ -892,8 +892,8 @@ class BetterResponsePlugin(Star):
             if len(rest) < 3:
                 yield event.plain_result(
                     "用法: /br group set <群号> <配置项> <值>\n"
-                    "示例: /br group set 1064282315 patrol_interval_seconds 45\n"
-                    "示例: /br group set 1064282315 patrol_provider_id totoken/gpt-5.4\n"
+                    "示例: /br group set 123456789 patrol_interval_seconds 45\n"
+                    "示例: /br group set 123456789 patrol_provider_id openai/gpt-4o-mini\n"
                     f"支持配置项: {', '.join(sorted(GROUP_OVERRIDE_VALIDATORS.keys()))}"
                 )
                 return

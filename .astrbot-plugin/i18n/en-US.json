@@ -1,0 +1,7 @@
+{
+  "metadata": {
+    "display_name": "Better Response (Autonomous Group Chat)",
+    "short_desc": "Let LLMs autonomously decide when to reply or stay silent in group chats with SQLite caching, raw image passthrough, and per-group patrol.",
+    "desc": "An autonomous group chat response and multi-bot anti-loop plugin for AstrBot that preserves existing messaging adapters, personas, and session management. Features dual-channel routing with skip_reply tool and <NOREPLY> suppression, SQLite (WAL) group message caching with raw image passthrough and 50MB quota eviction, KV-cache-friendly shared-session or isolated-provider patrols, unread-count threshold triggers, quiet hours, and persistent redacted debug logs."
+  }
+}

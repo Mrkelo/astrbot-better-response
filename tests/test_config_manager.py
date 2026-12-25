@@ -16,7 +16,7 @@ def test_three_layer_merge_and_persistence(tmp_path: Path) -> None:
         "cache": {"default_read_limit": 25, "max_read_limit": 80, "max_read_chars": 9000},
         "patrol": {
             "patrol_interval_seconds": 60,
-            "patrol_provider_id": "totoken/gpt-5.4",
+            "patrol_provider_id": "openai/gpt-4o-mini",
             "patrol_prompt_mode": "reuse_persona",
         },
         "guard": {
@@ -41,7 +41,7 @@ def test_three_layer_merge_and_persistence(tmp_path: Path) -> None:
     # Group 200 inherits global defaults
     cfg_200 = mgr.get_group_config("200")
     assert cfg_200.patrol_interval_seconds == 60
-    assert cfg_200.patrol_provider_id == "totoken/gpt-5.4"
+    assert cfg_200.patrol_provider_id == "openai/gpt-4o-mini"
     assert cfg_200.enable_bot_loop_limit is False
     assert cfg_200.default_read_limit == 25
     assert cfg_200.max_read_limit == 80

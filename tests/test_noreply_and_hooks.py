@@ -35,8 +35,8 @@ class _MockEvent:
     def __init__(
         self,
         *,
-        group_id: str = "1064282315",
-        sender_id: str = "203410836",
+        group_id: str = "123456789",
+        sender_id: str = "100001",
         sender_name: str = "小明",
         self_id: str = "999999",
         text: str = "大家好",
@@ -157,13 +157,13 @@ def test_routing_direct_wake_and_noreply_suppression_end_to_end(tmp_path: Path) 
             cmd_ev = _MockEvent(text="/help", parsed_params={"builtin_help": {}})
             await plugin.on_group_message(cmd_ev)
             assert cmd_ev.is_stopped() is False
-            assert await plugin.cache_store.get_group_state("1064282315") is None
+            assert await plugin.cache_store.get_group_state("123456789") is None
 
             # 2. Normal group message is cached AND stopped (no forced reply!)
             normal_ev = _MockEvent(text="今晚吃什么", is_at_or_wake=False)
             await plugin.on_group_message(normal_ev)
             assert normal_ev.is_stopped() is True
-            st = await plugin.cache_store.get_group_state("1064282315")
+            st = await plugin.cache_store.get_group_state("123456789")
             assert st is not None and st.unread_count == 1
 
             # 3. Direct @Bot message is cached AND NOT stopped (flows to native direct reply)
@@ -202,25 +202,25 @@ def test_routing_direct_wake_and_noreply_suppression_end_to_end(tmp_path: Path) 
             assert wake_ev2.is_stopped() is False
             await plugin.after_direct_message_sent(wake_ev2)
 
-            all_msgs = await plugin.cache_store.read_messages("1064282315", only_unread=False, limit=20)
+            all_msgs = await plugin.cache_store.read_messages("123456789", only_unread=False, limit=20)
             assert all_msgs.messages[-1].role == "self"
             assert all_msgs.messages[-1].text == "老师早安呀！"
 
             # 5. Test /br group set + /br debug commands
             set_ev = _MockEvent(
-                text="/br group set 1064282315 patrol_provider_id totoken/gpt-5.4"
+                text="/br group set 123456789 patrol_provider_id openai/gpt-4o-mini"
             )
             out_set = [msg async for msg in plugin.cmd_group(set_ev)]
-            assert "totoken/gpt-5.4" in out_set[0]
-            assert plugin.config_manager.get_group_config("1064282315").patrol_provider_id == "totoken/gpt-5.4"
+            assert "openai/gpt-4o-mini" in out_set[0]
+            assert plugin.config_manager.get_group_config("123456789").patrol_provider_id == "openai/gpt-4o-mini"
 
             prompt_ev = _MockEvent(
-                text="/br group prompt 1064282315 你是本群专属 独立观察员"
+                text="/br group prompt 123456789 你是本群专属 独立观察员"
             )
             out_prompt = [msg async for msg in plugin.cmd_group(prompt_ev)]
             assert "patrol_custom_prompt" in out_prompt[0]
             assert (
-                plugin.config_manager.get_group_config("1064282315").patrol_custom_prompt
+                plugin.config_manager.get_group_config("123456789").patrol_custom_prompt
                 == "你是本群专属 独立观察员"
             )
 
@@ -286,7 +286,7 @@ def test_direct_skip_reply_tool_toggle_and_suppression(tmp_path: Path) -> None:
             assert ev.is_stopped() is True
 
             # 2. Toggle OFF per-group -> skip_reply tool & tool prompt are NOT injected
-            plugin.config_manager.set_group_override("1064282315", "enable_skip_reply_tool", False)
+            plugin.config_manager.set_group_override("123456789", "enable_skip_reply_tool", False)
             ev2 = _MockEvent(text="阿罗娜 你好", is_at_or_wake=True)
             await plugin.on_group_message(ev2)
             req2 = _DummyReq("你是阿罗娜", func_tool=original_ts)
@@ -297,13 +297,13 @@ def test_direct_skip_reply_tool_toggle_and_suppression(tmp_path: Path) -> None:
 
             # 3. AgentWakeupEvent (empty get_group_id, session_id + agent_metadata) is handled identically
             # Even when persona system_prompt already mentions <NOREPLY> / skip_reply, plugin prompts MUST still inject once!
-            plugin.config_manager.set_group_override("1064282315", "enable_skip_reply_tool", True)
+            plugin.config_manager.set_group_override("123456789", "enable_skip_reply_tool", True)
             wakeup_ev = _MockEvent(group_id="", text="[群聊巡检审核]", is_at_or_wake=False)
-            wakeup_ev.unified_msg_origin = "default:GroupMessage:1064282315"
-            wakeup_ev.session = type("_Sess", (), {"session_id": "1064282315"})()
+            wakeup_ev.unified_msg_origin = "default:GroupMessage:123456789"
+            wakeup_ev.session = type("_Sess", (), {"session_id": "123456789"})()
             wakeup_ev.set_extra(
                 "agent_metadata",
-                {"br_shared_patrol": True, "br_group_id": "1064282315", "br_trace_id": "wake123"},
+                {"br_shared_patrol": True, "br_group_id": "123456789", "br_trace_id": "wake123"},
             )
             req3 = _DummyReq("你是阿罗娜，满三次警告后可调用 skip_reply 或输出 <NOREPLY>。", func_tool=original_ts)
             await plugin.on_llm_request_inject_noreply(wakeup_ev, req3)
@@ -371,7 +371,7 @@ def test_unread_threshold_triggers_early_patrol_with_dedup(tmp_path: Path) -> No
             ev3 = _MockEvent(text="闲聊-3", is_at_or_wake=False)
             await plugin.on_group_message(ev3)
             await asyncio.wait_for(started.wait(), timeout=2.0)
-            assert called_groups == ["1064282315"]
+            assert called_groups == ["123456789"]
 
             # Message 4 arrives while patrol is still running -> deduplicated (no 2nd concurrent patrol!)
             ev4 = _MockEvent(text="闲聊-4", is_at_or_wake=False)
@@ -380,10 +380,10 @@ def test_unread_threshold_triggers_early_patrol_with_dedup(tmp_path: Path) -> No
 
             # Finish patrol and verify next_patrol_at was rescheduled
             release.set()
-            pending = plugin.scheduler._threshold_tasks.get("1064282315")
+            pending = plugin.scheduler._threshold_tasks.get("123456789")
             if pending is not None:
                 await pending
-            rem = plugin.scheduler.get_next_patrol_remaining("1064282315")
+            rem = plugin.scheduler.get_next_patrol_remaining("123456789")
             assert rem is not None and rem > 250.0
         finally:
             await plugin.terminate()

@@ -134,7 +134,7 @@ def test_patrol_runner_independent_provider_send_and_silent(tmp_path: Path) -> N
             {
                 "patrol": {
                     "patrol_session_mode": "isolated_provider",
-                    "patrol_provider_id": "totoken/gpt-5.4",
+                    "patrol_provider_id": "openai/gpt-4o-mini",
                     "sync_patrol_to_conversation": True,
                 },
                 "cache": {"default_read_limit": 2, "max_read_limit": 3},
@@ -187,7 +187,7 @@ def test_patrol_runner_independent_provider_send_and_silent(tmp_path: Path) -> N
             outcome = await runner.run_group_patrol("100")
 
             assert outcome.executed is True
-            assert outcome.provider_id == "totoken/gpt-5.4"  # Isolated from main qwen4!
+            assert outcome.provider_id == "openai/gpt-4o-mini"  # Isolated from main provider!
             assert outcome.sent_count == 1
             assert len(ctx_speak.sent_calls) == 1
             sent_umo, sent_chain = ctx_speak.sent_calls[0]
@@ -277,7 +277,7 @@ def test_per_group_scheduler_independent_intervals_and_reschedule(tmp_path: Path
                     "patrol_session_mode": "isolated_provider",
                     "patrol_interval_seconds": 100,
                     "patrol_jitter_seconds": 0,
-                    "patrol_provider_id": "totoken/gpt-5.4",
+                    "patrol_provider_id": "openai/gpt-4o-mini",
                 },
                 "guard": {"min_reply_interval_seconds": 0},
             },

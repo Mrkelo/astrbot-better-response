@@ -1,8 +1,32 @@
 name: astrbot_plugin_better_response
-display_name: Better Response 自主群聊
-desc: 全量群聊消息路由与 SQLite 缓存、支持 <NOREPLY> 自主静默、分群动态定时巡检（独立 Provider 隔离主会话 KV Cache）及工具化群消息发送。
-short_desc: 让 LLM 自主决定群聊回复与沉默，支持 SQLite 群缓存与独立模型定时巡检。
-version: "0.1.0"
 author: Mrkelo
-repo: "https://github.com/Mrkelo/astrbot-better-response"
-category: utility
+version: "0.1.0"
+display_name: Better Response 自主群聊
+short_desc: 让 LLM 自主决定群聊回复与沉默，支持 SQLite 群缓存、原图直传与分群自主巡检。
+desc: |
+  为 AstrBot 打造的自主群聊回复与防多 Bot 循环插件，完整保留原有消息渠道、人格设定与会话管理。
+
+  - **双通道群消息路由**：`@Bot` / 唤醒词保留原生直接回复并支持 `skip_reply` 工具与 `<NOREPLY>` 静默拦截；普通群消息全量落盘 SQLite（WAL）缓存并阻断强制回复。
+  - **保护主模型 KV Cache 的双模式巡检**：支持 `shared_main_session`（复用主会话与 Prefix/KV Cache，静默不污染上下文）与 `isolated_provider`（WebUI 下拉独立模型），支持定时、未读条数阈值、免打扰时段与分群动态热更新。
+  - **原图直传与容量上限**：无需视觉预处理模型，巡检直接传入最新原图，内置 50MB 可配置图片缓存上限自动按最旧优先淘汰。
+  - **防多 Bot 死循环与独立 Debug 日志**：默认由 LLM 自主结束对话，可选开启连续轮数硬上限；独立 Debug 持久化日志自动脱敏密钥。
+repo: https://github.com/Mrkelo/astrbot-better-response
+category: ai_context
+tags:
+  - group-chat
+  - active-reply
+  - autonomous
+  - noreply
+  - multi-bot
+  - sqlite
+  - kv-cache
+astrbot_version: ">=4.30.0,<5"
+social_link: https://github.com/Mrkelo
+contributors:
+  - name: Mrkelo
+    contact:
+      homepage: https://github.com/Mrkelo
+links:
+  homepage: https://github.com/Mrkelo/astrbot-better-response
+  issues: https://github.com/Mrkelo/astrbot-better-response/issues
+  documentation: https://github.com/Mrkelo/astrbot-better-response#readme

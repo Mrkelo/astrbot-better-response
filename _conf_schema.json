@@ -14,7 +14,7 @@
         "description": "接管群白名单（留空跟随 AstrBot 全局白名单）",
         "type": "list",
         "default": [],
-        "hint": "填写纯群号字符串，例如 1064282315。留空表示处理所有进入管道的群聊。"
+        "hint": "填写纯群号字符串，例如 123456789。留空表示处理所有进入管道的群聊。"
       },
       "group_blacklist": {
         "description": "排除群黑名单",
@@ -135,7 +135,7 @@
   "patrol": {
     "description": "定时自主巡检与独立 LLM 隔离（全局默认，支持分群动态覆写）",
     "type": "object",
-    "hint": "推荐在下方下拉框选择与主会话不同的模型 Provider（如 totoken/gpt-5.4），避免巡检请求冲刷本地主模型的 KV/Prefix Cache。",
+    "hint": "默认共用主会话模型与 KV Cache；如需隔离模型，可切换 isolated_provider 并在下方下拉框选择独立模型 Provider（如 openai/gpt-4o-mini），避免巡检请求冲刷本地主模型的 KV/Prefix Cache。",
     "items": {
       "patrol_enabled": {
         "description": "启用定时自主巡检",
@@ -396,6 +396,6 @@
     "description": "分群独立配置覆写（JSON）",
     "type": "text",
     "default": "{}",
-    "hint": "按群号覆盖任意分群参数，例如 {\"1064282315\": {\"patrol_interval_seconds\": 45, \"patrol_prompt_mode\": \"custom\", \"patrol_provider_id\": \"totoken/gpt-5.4\"}}。也可直接使用 /br group set 动态修改（优先级高于此处）。"
+    "hint": "按群号覆盖任意分群参数，例如 {\"123456789\": {\"patrol_interval_seconds\": 45, \"patrol_prompt_mode\": \"custom\", \"patrol_provider_id\": \"openai/gpt-4o-mini\"}}。也可直接使用 /br group set 动态修改（优先级高于此处）。"
   }
 }
