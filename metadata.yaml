@@ -13,13 +13,13 @@ desc: |
 repo: https://github.com/Mrkelo/astrbot-better-response
 category: ai_context
 tags:
-  - group-chat
-  - active-reply
-  - autonomous
-  - noreply
-  - multi-bot
-  - sqlite
-  - kv-cache
+  - 群聊
+  - 自主回复
+  - 主动发言
+  - 静默拦截
+  - 防多Bot循环
+  - SQLite缓存
+  - KV缓存隔离
 astrbot_version: ">=4.30.0,<5"
 social_link: https://github.com/Mrkelo
 contributors:
