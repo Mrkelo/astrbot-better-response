@@ -1,0 +1,98 @@
+name: Release Plugin Zip
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pyyaml
+
+      - name: Run unit tests
+        run: pytest -v tests/
+
+      - name: Validate metadata.yaml and version
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import yaml
+
+          with open("metadata.yaml", "r", encoding="utf-8") as f:
+              md = yaml.safe_load(f)
+
+          name = str(md["name"]).strip()
+          version = str(md["version"]).strip()
+          author = str(md["author"]).strip()
+          repo = str(md["repo"]).strip()
+
+          assert name and "/" not in name, f"Invalid name: {name!r}"
+          assert author and "/" not in author, f"Invalid author: {author!r}"
+          assert re.fullmatch(r"https://github\.com/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", repo), f"Invalid repo: {repo!r}"
+
+          tag = (os.environ.get("INPUT_TAG") or os.environ.get("REF_NAME") or "").strip()
+          expected_tag = f"v{version}"
+          assert tag == expected_tag, f"Tag {tag!r} does not match metadata.yaml version {expected_tag!r}"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"name={name}\n")
+              out.write(f"version={version}\n")
+              out.write(f"tag={tag}\n")
+
+          print(f"OK: {author}/{name} v{version}")
+          PY
+
+      - name: Package clean zip (respecting .gitattributes)
+        id: pkg
+        env:
+          PLUGIN_NAME: ${{ steps.meta.outputs.name }}
+          PLUGIN_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          ZIP_NAME="${PLUGIN_NAME}-${PLUGIN_VERSION}.zip"
+          git archive --format=zip --prefix="${PLUGIN_NAME}/" -o "${ZIP_NAME}" HEAD
+          SIZE_BYTES=$(stat -c%s "${ZIP_NAME}")
+          MAX_BYTES=$((16 * 1024 * 1024))
+          echo "Zip size: ${SIZE_BYTES} bytes (limit: ${MAX_BYTES} bytes)"
+          if [ "${SIZE_BYTES}" -gt "${MAX_BYTES}" ]; then
+            echo "ERROR: zip exceeds 16MB limit!"
+            exit 1
+          fi
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release and upload zip
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Release ${{ steps.meta.outputs.tag }}"
+          files: ${{ steps.pkg.outputs.zip_name }}
+          generate_release_notes: true

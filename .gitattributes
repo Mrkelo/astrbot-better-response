@@ -1,4 +1,5 @@
 # Exclude development and test files from release archives (keeps plugin zip well under 16MB)
+.github/ export-ignore
 .gitignore export-ignore
 .gitattributes export-ignore
 tests/ export-ignore
