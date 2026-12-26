@@ -113,3 +113,37 @@ def test_group_whitelist_and_blacklist(tmp_path: Path) -> None:
 
     mgr.set_group_override("100", "enabled", False)
     assert mgr.is_group_allowed("100") is False
+
+
+def test_storage_dirs_restricted_to_plugin_data_dir(tmp_path: Path) -> None:
+    data_dir = (tmp_path / "plugin_data").resolve()
+    outside_dir = (tmp_path / "outside").resolve()
+
+    # Default empty values resolve inside data_dir
+    mgr_default = GroupConfigManager({}, data_dir)
+    assert mgr_default.resolve_cache_dir() == data_dir / "group_cache"
+    assert mgr_default.resolve_debug_log_dir() == data_dir / "logs"
+
+    # Relative subdirectories inside data_dir are allowed
+    mgr_rel = GroupConfigManager(
+        {"cache": {"cache_dir": "custom_cache"}, "debug": {"debug_log_dir": "custom/logs"}},
+        data_dir,
+    )
+    assert mgr_rel.resolve_cache_dir() == data_dir / "custom_cache"
+    assert mgr_rel.resolve_debug_log_dir() == data_dir / "custom" / "logs"
+
+    # Absolute paths inside data_dir are allowed
+    inside_abs = data_dir / "nested_cache"
+    mgr_in_abs = GroupConfigManager({"cache": {"cache_dir": str(inside_abs)}}, data_dir)
+    assert mgr_in_abs.resolve_cache_dir() == inside_abs
+
+    # Traversal (../) and external absolute paths must fall back to defaults inside data_dir
+    mgr_escape = GroupConfigManager(
+        {
+            "cache": {"cache_dir": "../outside/cache"},
+            "debug": {"debug_log_dir": str(outside_dir / "logs")},
+        },
+        data_dir,
+    )
+    assert mgr_escape.resolve_cache_dir() == data_dir / "group_cache"
+    assert mgr_escape.resolve_debug_log_dir() == data_dir / "logs"

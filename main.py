@@ -31,79 +31,12 @@ from .storage.cache_store import SQLiteGroupCacheStore
 from .storage.models import CachedMessage
 from .tools.group_tools import build_direct_skip_reply_tool, clone_toolset_with_tool
 
-try:
-    from astrbot.api import AstrBotConfig, logger
-    from astrbot.api.event import AstrMessageEvent, filter
-    from astrbot.api.provider import LLMResponse, ProviderRequest
-    from astrbot.api.star import Context, Star, StarTools
-    from astrbot.core.message import components as Comp
-    from astrbot.core.platform.message_type import MessageType
-except Exception:  # pragma: no cover - local pytest fallback when astrbot is absent
-    import logging
-
-    logger = logging.getLogger("astrbot_plugin_better_response")
-    AstrBotConfig = dict  # type: ignore[misc, assignment]
-    AstrMessageEvent = Any  # type: ignore[misc, assignment]
-    LLMResponse = Any  # type: ignore[misc, assignment]
-    ProviderRequest = Any  # type: ignore[misc, assignment]
-    Context = Any  # type: ignore[misc, assignment]
-
-    class Star:  # type: ignore[no-redef]
-        def __init__(self, context: Any) -> None:
-            self.context = context
-
-    class StarTools:  # type: ignore[no-redef]
-        @classmethod
-        def get_data_dir(cls, plugin_name: str | None = None) -> Path:
-            return Path.cwd() / ".local_plugin_data" / (plugin_name or "astrbot_plugin_better_response")
-
-    class _DummyEventMessageType:
-        GROUP_MESSAGE = "GroupMessage"
-
-    class _DummyPermissionType:
-        ADMIN = "admin"
-
-    class _DummyGroup:
-        def command(self, *_args: Any, **_kwargs: Any):
-            return lambda fn: fn
-
-    class _DummyFilter:
-        EventMessageType = _DummyEventMessageType
-        PermissionType = _DummyPermissionType
-
-        @staticmethod
-        def event_message_type(*_args: Any, **_kwargs: Any):
-            return lambda fn: fn
-
-        @staticmethod
-        def on_llm_request(*_args: Any, **_kwargs: Any):
-            return lambda fn: fn
-
-        @staticmethod
-        def on_llm_response(*_args: Any, **_kwargs: Any):
-            return lambda fn: fn
-
-        @staticmethod
-        def on_decorating_result(*_args: Any, **_kwargs: Any):
-            return lambda fn: fn
-
-        @staticmethod
-        def after_message_sent(*_args: Any, **_kwargs: Any):
-            return lambda fn: fn
-
-        @staticmethod
-        def command_group(*_args: Any, **_kwargs: Any):
-            return lambda fn: _DummyGroup()
-
-        @staticmethod
-        def permission_type(*_args: Any, **_kwargs: Any):
-            return lambda fn: fn
-
-    filter = _DummyFilter()  # type: ignore[assignment]
-    Comp = None  # type: ignore[assignment]
-
-    class MessageType:  # type: ignore[no-redef]
-        GROUP_MESSAGE = "GroupMessage"
+from astrbot.api import AstrBotConfig, logger
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.provider import LLMResponse, ProviderRequest
+from astrbot.api.star import Context, Star, StarTools
+from astrbot.core.message import components as Comp
+from astrbot.core.platform.message_type import MessageType
 
 
 PLUGIN_NAME = "astrbot_plugin_better_response"

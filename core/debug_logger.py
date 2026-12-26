@@ -13,12 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-try:
-    from astrbot.api import logger as astrbot_logger
-except Exception:  # pragma: no cover - local unit test fallback
-    import logging
-
-    astrbot_logger = logging.getLogger("astrbot_plugin_better_response")
+from astrbot.api import logger as astrbot_logger
 
 _SENSITIVE_KEY_RE = re.compile(
     r"(api[_-]?key|token|secret|password|passwd|authorization|cookie)",

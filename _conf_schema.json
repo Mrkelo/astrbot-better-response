@@ -92,7 +92,7 @@
         "description": "缓存目录路径",
         "type": "string",
         "default": "",
-        "hint": "留空默认使用插件数据目录 data/plugin_data/astrbot_plugin_better_response/group_cache。"
+        "hint": "留空默认使用 data/plugin_data/astrbot_plugin_better_response/group_cache。为确保安全，仅允许填写插件数据目录内的相对子目录名或子路径；越界路径将自动回退到默认目录。"
       },
       "cache_retention_days": {
         "description": "消息缓存保留天数",
@@ -370,7 +370,7 @@
         "description": "Debug 日志存储目录",
         "type": "string",
         "default": "",
-        "hint": "留空默认使用 data/plugin_data/astrbot_plugin_better_response/logs。"
+        "hint": "留空默认使用 data/plugin_data/astrbot_plugin_better_response/logs。为确保安全，仅允许填写插件数据目录内的相对子目录名或子路径；越界路径将自动回退到默认目录。"
       },
       "debug_log_retention_days": {
         "description": "Debug 日志保留天数",

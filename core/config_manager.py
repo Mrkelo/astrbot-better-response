@@ -541,15 +541,36 @@ class GroupConfigManager:
     def overrides_path(self) -> Path:
         return self._overrides_path
 
+    def _resolve_subdir_within_data_dir(self, raw_path: str, default_subdir: str) -> Path:
+        """Restrict persistent storage paths strictly under the plugin data directory."""
+        base_dir = self._data_dir.resolve()
+        default_dir = (base_dir / default_subdir).resolve()
+        text = (raw_path or "").strip()
+        if not text:
+            return default_dir
+
+        raw = Path(text).expanduser()
+        candidate = (base_dir / raw).resolve() if not raw.is_absolute() else raw.resolve()
+        if candidate.is_relative_to(base_dir):
+            return candidate
+
+        from astrbot.api import logger
+
+        logger.warning(
+            f"[BetterResponse] 配置路径 {text!r} 超出插件数据目录 {base_dir}，"
+            f"已自动回退到默认目录 {default_dir}"
+        )
+        return default_dir
+
     def resolve_cache_dir(self) -> Path:
-        if self.global_config.cache_dir:
-            return Path(self.global_config.cache_dir).expanduser()
-        return self._data_dir / "group_cache"
+        return self._resolve_subdir_within_data_dir(
+            self.global_config.cache_dir, "group_cache"
+        )
 
     def resolve_debug_log_dir(self) -> Path:
-        if self.global_config.debug_log_dir:
-            return Path(self.global_config.debug_log_dir).expanduser()
-        return self._data_dir / "logs"
+        return self._resolve_subdir_within_data_dir(
+            self.global_config.debug_log_dir, "logs"
+        )
 
     def is_group_allowed(self, group_id: str) -> bool:
         gid = str(group_id).strip()
