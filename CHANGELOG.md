@@ -2,6 +2,12 @@
 
 All notable changes to `astrbot_plugin_better_response` will be documented in this file.
 
+## [0.1.2] - 2026-12-26
+
+### Fixed
+- 按 AstrBot 官方插件市场审核要求，彻底移除 `main.py` 与 `core/debug_logger.py` 中的 Python 内置 `logging` 模块及本地 fallback，统一仅从 `astrbot.api` 导入 `logger`（测试 stub 移至 `tests/conftest.py`）。
+- 限制 `cache_dir` 与 `debug_log_dir` 仅允许位于插件数据目录 `data/plugin_data/astrbot_plugin_better_response` 内，越界或 `../` 路径将输出告警并自动回退到默认子目录。
+
 ## [0.1.1] - 2026-12-25
 
 ### Changed

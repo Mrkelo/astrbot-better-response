@@ -1,6 +1,6 @@
 name: astrbot_plugin_better_response
 author: Mrkelo
-version: "0.1.1"
+version: "0.1.2"
 display_name: Better Response 自主群聊
 short_desc: 让 LLM 自主决定群聊回复与沉默，支持 SQLite 群缓存、原图直传与分群自主巡检。
 desc: |
