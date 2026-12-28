@@ -53,7 +53,14 @@ class CachedMessage:
         for item in self.media:
             mtype = str(item.get("type", "media"))
             caption = str(item.get("caption", "")).strip()
-            if caption:
+            if mtype.lower() == "image":
+                if caption:
+                    body_parts.append(f"[图片: {caption}]")
+                elif not self.text:
+                    body_parts.append("[纯图片(无配文)]")
+                else:
+                    body_parts.append("[图片]")
+            elif caption:
                 body_parts.append(f"[{mtype}: {caption}]")
             else:
                 body_parts.append(f"[{mtype}]")

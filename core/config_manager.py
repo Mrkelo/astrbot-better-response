@@ -43,6 +43,7 @@ DEFAULT_SHARED_PATROL_PROMPT = (
 VALID_PROMPT_MODES = ("reuse_persona", "custom", "hybrid")
 VALID_NOREPLY_MODES = ("contains", "strict")
 VALID_PATROL_SESSION_MODES = ("shared_main_session", "isolated_provider")
+VALID_PATROL_IMAGE_MODES = ("on_demand", "always", "off")
 
 
 def _parse_bool(value: Any, field_name: str) -> bool:
@@ -115,6 +116,19 @@ def _parse_patrol_interval(value: Any, field_name: str = "patrol_interval_second
     return parsed
 
 
+def _parse_patrol_image_mode(value: Any, field_name: str = "patrol_image_mode") -> str:
+    if isinstance(value, bool):
+        return "always" if value else "off"
+    text = str(value).strip().lower()
+    if text in VALID_PATROL_IMAGE_MODES:
+        return text
+    if text in ("true", "1", "yes", "on", "开启", "开"):
+        return "always"
+    if text in ("false", "0", "no", "关闭", "关"):
+        return "off"
+    raise ValueError(f"字段 {field_name} 仅支持 {VALID_PATROL_IMAGE_MODES}，收到: {value!r}")
+
+
 # Field spec for per-group overrides: field_name -> validator(value) -> typed value
 GROUP_OVERRIDE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "enabled": lambda v: _parse_bool(v, "enabled"),
@@ -125,7 +139,7 @@ GROUP_OVERRIDE_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "patrol_interval_seconds": lambda v: _parse_patrol_interval(v, "patrol_interval_seconds"),
     "patrol_jitter_seconds": lambda v: _parse_int(v, "patrol_jitter_seconds", min_value=0, max_value=3600),
     "patrol_unread_threshold": lambda v: _parse_int(v, "patrol_unread_threshold", min_value=0, max_value=500),
-    "patrol_pass_images": lambda v: _parse_bool(v, "patrol_pass_images"),
+    "patrol_image_mode": lambda v: _parse_patrol_image_mode(v, "patrol_image_mode"),
     "patrol_max_images": lambda v: _parse_int(v, "patrol_max_images", min_value=0, max_value=20),
     "patrol_active_hours": lambda v: _parse_time_range_list(v, "patrol_active_hours"),
     "quiet_hours_enabled": lambda v: _parse_bool(v, "quiet_hours_enabled"),
@@ -186,7 +200,7 @@ class GlobalPluginConfig:
     patrol_interval_seconds: int = 60
     patrol_jitter_seconds: int = 10
     patrol_unread_threshold: int = 0
-    patrol_pass_images: bool = True
+    patrol_image_mode: str = "on_demand"
     patrol_max_images: int = 4
     patrol_active_hours: list[str] = field(default_factory=list)
     quiet_hours_enabled: bool = False
@@ -233,7 +247,7 @@ class EffectiveGroupConfig:
     patrol_interval_seconds: int
     patrol_jitter_seconds: int
     patrol_unread_threshold: int
-    patrol_pass_images: bool
+    patrol_image_mode: str
     patrol_max_images: int
     patrol_active_hours: list[str]
     quiet_hours_enabled: bool
@@ -384,10 +398,16 @@ def parse_global_config(raw: dict[str, Any] | None) -> GlobalPluginConfig:
         min_value=0,
         max_value=500,
     )
-    cfg.patrol_pass_images = _parse_bool(
-        _lookup_nested(data, "patrol", "patrol_pass_images", cfg.patrol_pass_images),
-        "patrol_pass_images",
-    )
+    _sentinel = object()
+    raw_img_mode = _lookup_nested(data, "patrol", "patrol_image_mode", _sentinel)
+    if raw_img_mode is not _sentinel:
+        cfg.patrol_image_mode = _parse_patrol_image_mode(raw_img_mode, "patrol_image_mode")
+    else:
+        raw_legacy_pass = _lookup_nested(data, "patrol", "patrol_pass_images", _sentinel)
+        if raw_legacy_pass is not _sentinel:
+            cfg.patrol_image_mode = _parse_patrol_image_mode(
+                _parse_bool(raw_legacy_pass, "patrol_pass_images"), "patrol_image_mode"
+            )
     cfg.patrol_max_images = _parse_int(
         _lookup_nested(data, "patrol", "patrol_max_images", cfg.patrol_max_images),
         "patrol_max_images",
@@ -600,11 +620,14 @@ class GroupConfigManager:
                 continue
             valid_fields: dict[str, Any] = {}
             for k, v in fields.items():
-                validator = GROUP_OVERRIDE_VALIDATORS.get(k)
+                norm_k = "patrol_image_mode" if k == "patrol_pass_images" else k
+                if norm_k == "patrol_image_mode" and k == "patrol_pass_images" and "patrol_image_mode" in fields:
+                    continue
+                validator = GROUP_OVERRIDE_VALIDATORS.get(norm_k)
                 if validator is None:
                     continue
                 try:
-                    valid_fields[k] = validator(v)
+                    valid_fields[norm_k] = validator(v)
                 except ValueError:
                     continue
             if valid_fields:
@@ -627,11 +650,14 @@ class GroupConfigManager:
                 continue
             valid_fields: dict[str, Any] = {}
             for k, v in fields.items():
-                validator = GROUP_OVERRIDE_VALIDATORS.get(k)
+                norm_k = "patrol_image_mode" if k == "patrol_pass_images" else k
+                if norm_k == "patrol_image_mode" and k == "patrol_pass_images" and "patrol_image_mode" in fields:
+                    continue
+                validator = GROUP_OVERRIDE_VALIDATORS.get(norm_k)
                 if validator is None:
                     continue
                 try:
-                    valid_fields[k] = validator(v)
+                    valid_fields[norm_k] = validator(v)
                 except ValueError:
                     continue
             if valid_fields:
@@ -657,7 +683,7 @@ class GroupConfigManager:
             "patrol_interval_seconds": g.patrol_interval_seconds,
             "patrol_jitter_seconds": g.patrol_jitter_seconds,
             "patrol_unread_threshold": g.patrol_unread_threshold,
-            "patrol_pass_images": g.patrol_pass_images,
+            "patrol_image_mode": g.patrol_image_mode,
             "patrol_max_images": g.patrol_max_images,
             "patrol_active_hours": list(g.patrol_active_hours),
             "quiet_hours_enabled": g.quiet_hours_enabled,
@@ -707,13 +733,14 @@ class GroupConfigManager:
         gid = str(group_id).strip()
         if not gid:
             raise ValueError("group_id 不能为空")
-        validator = GROUP_OVERRIDE_VALIDATORS.get(key)
+        norm_key = "patrol_image_mode" if key == "patrol_pass_images" else key
+        validator = GROUP_OVERRIDE_VALIDATORS.get(norm_key)
         if validator is None:
             valid_keys = ", ".join(sorted(GROUP_OVERRIDE_VALIDATORS.keys()))
             raise ValueError(f"不支持的分群配置项: {key}。支持项: {valid_keys}")
         typed_value = validator(value)
         group_map = self._runtime_overrides.setdefault(gid, {})
-        group_map[key] = typed_value
+        group_map[norm_key] = typed_value
         self._save_runtime_overrides()
         if self._on_group_changed is not None:
             self._on_group_changed(gid)

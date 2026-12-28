@@ -29,7 +29,11 @@ from .core.scheduler import PerGroupPatrolScheduler
 from .core.time_window import check_patrol_time_window
 from .storage.cache_store import SQLiteGroupCacheStore
 from .storage.models import CachedMessage
-from .tools.group_tools import build_direct_skip_reply_tool, clone_toolset_with_tool
+from .tools.group_tools import (
+    build_direct_skip_reply_tool,
+    build_view_group_image_tool,
+    clone_toolset_with_tools,
+)
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
@@ -460,30 +464,46 @@ class BetterResponsePlugin(Star):
                 injected_parts.append(addon)
 
         tool_injected = False
+        view_image_injected = False
+        tools_to_inject: list[Any] = []
         if gcfg.enable_skip_reply_tool:
             skip_tool = build_direct_skip_reply_tool(
                 cache_store=self.cache_store,
                 debug_logger=self.debug_logger,
                 noreply_token=g.noreply_token,
             )
-            req.func_tool = clone_toolset_with_tool(getattr(req, "func_tool", None), skip_tool)
+            tools_to_inject.append(skip_tool)
             tool_injected = True
             tool_prompt = (g.skip_reply_tool_prompt or "").strip()
             if tool_prompt and tool_prompt not in current_sys:
                 injected_parts.append(tool_prompt)
 
+        if gcfg.patrol_image_mode == "on_demand":
+            view_img_tool = build_view_group_image_tool(
+                cache_store=self.cache_store,
+                config_manager=self.config_manager,
+                debug_logger=self.debug_logger,
+                default_group_id=group_id,
+            )
+            tools_to_inject.append(view_img_tool)
+            view_image_injected = True
+
+        if tools_to_inject:
+            req.func_tool = clone_toolset_with_tools(getattr(req, "func_tool", None), tools_to_inject)
+
         if injected_parts:
             merged_addon = "\n\n".join(injected_parts)
             req.system_prompt = f"{current_sys}\n\n{merged_addon}".strip() if current_sys else merged_addon
 
-        if injected_parts or tool_injected:
+        if injected_parts or tool_injected or view_image_injected:
             self.debug_logger.debug(
                 "noreply",
-                f"已向群聊主会话 LLM 请求注入静默能力 (token={g.noreply_token}, skip_reply_tool={tool_injected})",
+                f"已向群聊主会话 LLM 请求注入自主工具 (token={g.noreply_token}, skip_reply={tool_injected}, view_image={view_image_injected})",
                 group_id=group_id,
                 trace_id=trace_id,
                 payload={
                     "tool_injected": tool_injected,
+                    "view_image_injected": view_image_injected,
                     "addon_preview": "\n\n".join(injected_parts)[:400],
                 },
                 is_prompt_payload=True,
@@ -675,7 +695,7 @@ class BetterResponsePlugin(Star):
             lines.append(
                 f"- 群 {st.group_id}: 未读={st.unread_count}, 连续Bot轮={st.consecutive_bot_turns}, "
                 f"巡检={'开' if gcfg.patrol_enabled else '关'}({timer_tag}, {th_tag}), "
-                f"会话={mode_label}, {tw_tag}, 读限={gcfg.default_read_limit}/{gcfg.max_read_limit}"
+                f"会话={mode_label}, 看图={gcfg.patrol_image_mode}, {tw_tag}, 读限={gcfg.default_read_limit}/{gcfg.max_read_limit}"
             )
         yield event.plain_result("\n".join(lines))
 

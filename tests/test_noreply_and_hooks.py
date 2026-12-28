@@ -175,10 +175,20 @@ def test_routing_direct_wake_and_noreply_suppression_end_to_end(tmp_path: Path) 
             await plugin.on_group_message(wake_ev)
             assert wake_ev.is_stopped() is False
 
-            # 3a. on_llm_request injects <NOREPLY> instruction
+            # 3a. on_llm_request injects <NOREPLY> instruction + view_group_image (default on_demand)
             req = _DummyReq("你是阿罗娜")
             await plugin.on_llm_request_inject_noreply(wake_ev, req)
             assert "<NOREPLY>" in req.system_prompt
+            assert req.func_tool is not None
+            assert req.func_tool.get_tool("view_group_image") is not None
+
+            # Switching patrol_image_mode to off stops injecting view_group_image
+            plugin.config_manager.set_group_override("123456789", "patrol_image_mode", "off")
+            req_off = _DummyReq("你是阿罗娜")
+            await plugin.on_llm_request_inject_noreply(wake_ev, req_off)
+            assert req_off.func_tool is not None
+            assert req_off.func_tool.get_tool("view_group_image") is None
+            plugin.config_manager.reset_group_override("123456789", "patrol_image_mode")
 
             # 3b. If LLM outputs <NOREPLY>, on_llm_response + on_decorating_result suppress completely
             resp_silent = _DummyResp("  <NOREPLY>  ")
@@ -291,9 +301,17 @@ def test_direct_skip_reply_tool_toggle_and_suppression(tmp_path: Path) -> None:
             await plugin.on_group_message(ev2)
             req2 = _DummyReq("你是阿罗娜", func_tool=original_ts)
             await plugin.on_llm_request_inject_noreply(ev2, req2)
-            assert req2.func_tool is original_ts
             assert req2.func_tool.get_tool("skip_reply") is None
+            assert req2.func_tool.get_tool("view_group_image") is not None
+            assert original_ts.get_tool("view_group_image") is None
             assert "skip_reply" not in req2.system_prompt
+
+            # With patrol_image_mode also off, func_tool stays untouched (no clone needed)
+            plugin.config_manager.set_group_override("123456789", "patrol_image_mode", "off")
+            req2_off = _DummyReq("你是阿罗娜", func_tool=original_ts)
+            await plugin.on_llm_request_inject_noreply(ev2, req2_off)
+            assert req2_off.func_tool is original_ts
+            plugin.config_manager.reset_group_override("123456789", "patrol_image_mode")
 
             # 3. AgentWakeupEvent (empty get_group_id, session_id + agent_metadata) is handled identically
             # Even when persona system_prompt already mentions <NOREPLY> / skip_reply, plugin prompts MUST still inject once!

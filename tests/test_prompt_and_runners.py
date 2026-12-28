@@ -375,12 +375,14 @@ def test_tool_parameters_conform_to_json_schema(tmp_path: Path) -> None:
         target_group_id="100",
         target_umo="default:GroupMessage:100",
         has_human_unread=True,
+        enable_view_image_tool=True,
     )
     assert {t.name for t in ts.tools} == {
         "list_group_caches",
         "read_group_messages",
         "send_group_message",
         "skip_reply",
+        "view_group_image",
     }
     for tool in ts.tools:
         assert tool.parameters["type"] == "object"
@@ -539,10 +541,20 @@ def test_shared_main_session_patrol_speaks_skips_and_preserves_cursor_on_error(t
     asyncio.run(_run())
 
 
-def test_shared_main_session_passes_raw_images_capped_without_preprocessing(tmp_path: Path) -> None:
+def test_shared_main_session_image_modes_always_on_demand_off(tmp_path: Path) -> None:
+    import base64
+
+    from astrbot_better_response.tools.group_tools import build_view_group_image_tool
+
     class _FakeRunEvent:
+        def __init__(self) -> None:
+            self._extras: dict[str, Any] = {}
+
         def get_extra(self, key: str, default: Any = None) -> Any:
-            return default
+            return self._extras.get(key, default)
+
+        def set_extra(self, key: str, value: Any) -> None:
+            self._extras[key] = value
 
         def is_stopped(self) -> bool:
             return False
@@ -570,7 +582,7 @@ def test_shared_main_session_passes_raw_images_capped_without_preprocessing(tmp_
             {
                 "patrol": {
                     "patrol_session_mode": "shared_main_session",
-                    "patrol_pass_images": True,
+                    "patrol_image_mode": "always",
                     "patrol_max_images": 2,
                 },
                 "guard": {"min_reply_interval_seconds": 0},
@@ -583,10 +595,11 @@ def test_shared_main_session_passes_raw_images_capped_without_preprocessing(tmp_
             context=ctx, cache_store=store, config_manager=mgr, debug_logger=dlog
         )
         try:
+            png_bytes = b"\x89PNG\r\n\x1a\n" + b"fake-png-content"
             img1 = tmp_path / "img1.png"
             img2 = tmp_path / "img2.png"
-            img1.write_bytes(b"1")
-            img2.write_bytes(b"2")
+            img1.write_bytes(png_bytes)
+            img2.write_bytes(png_bytes)
 
             await store.append_message(
                 CachedMessage(
@@ -628,25 +641,27 @@ def test_shared_main_session_passes_raw_images_capped_without_preprocessing(tmp_
                 )
             )
 
+            # 1. always mode: 1 PlainInput + 2 newest ImageInputs (img2 path + pic3 url; img1 dropped due to cap=2)
             await runner.run_group_patrol("100")
             assert len(ctx.agent.inputs) == 1
             parts = ctx.agent.inputs[0]
-            # 1 PlainInput + 2 newest ImageInputs (img2 path + pic3 url; img1 dropped due to cap=2)
             assert len(parts) == 3
             assert "附带 2 张未读原图" in parts[0].text
+            assert "[纯图片(无配文)]" in parts[0].text
+            assert "[图片]" in parts[0].text
             assert parts[1].path == str(img2) and parts[1].url is None
             assert parts[2].url == "https://example.com/pic3.jpg" and parts[2].path is None
 
-            # With patrol_pass_images=False -> only PlainInput is sent
-            mgr.set_group_override("100", "patrol_pass_images", False)
-            await store.append_message(
+            # 2. on_demand mode: only PlainInput (NO auto ImageInput), hints view_group_image(seq=...)
+            mgr.set_group_override("100", "patrol_image_mode", "on_demand")
+            saved_img_msg, _ = await store.append_message(
                 CachedMessage(
                     group_id="100",
                     umo="default:GroupMessage:100",
                     sender_id="u4",
                     sender_name="D",
                     role="user",
-                    text="又一张",
+                    text="",
                     ts="2026-12-25T08:50:04+08:00",
                     epoch=1004.0,
                     media=[{"type": "image", "caption": "", "path": str(img1)}],
@@ -654,6 +669,53 @@ def test_shared_main_session_passes_raw_images_capped_without_preprocessing(tmp_
             )
             await runner.run_group_patrol("100")
             assert len(ctx.agent.inputs[1]) == 1
+            assert "view_group_image" in ctx.agent.inputs[1][0].text
+            assert f"seq=#{saved_img_msg.seq}" in ctx.agent.inputs[1][0].text
+
+            # Test view_group_image tool directly: returns CallToolResult with ImageContent & respects max limit
+            view_tool = build_view_group_image_tool(
+                cache_store=store,
+                config_manager=mgr,
+                debug_logger=dlog,
+                default_group_id="100",
+            )
+            ev = _FakeRunEvent()
+            res1 = await view_tool.handler(ev, seq=saved_img_msg.seq)
+            assert hasattr(res1, "content") and len(res1.content) == 2
+            assert res1.content[1].type == "image"
+            mime_val = getattr(res1.content[1], "mimeType", None) or getattr(res1.content[1], "mime_type", None)
+            assert mime_val == "image/png"
+            assert base64.b64decode(res1.content[1].data) == png_bytes
+
+            # 2nd view succeeds (max=2), 3rd hits per-turn cap
+            res2 = await view_tool.handler(ev, seq=saved_img_msg.seq)
+            assert hasattr(res2, "content")
+            res3 = await view_tool.handler(ev, seq=saved_img_msg.seq)
+            assert isinstance(res3, str) and "达到单轮上限" in res3
+
+            # Non-existent seq returns clear error string
+            res_missing = await view_tool.handler(_FakeRunEvent(), seq=99999)
+            assert isinstance(res_missing, str) and "未找到" in res_missing
+
+            # 3. off mode: only PlainInput, NO ImageInput and NO view_group_image hint
+            mgr.set_group_override("100", "patrol_image_mode", "off")
+            await store.append_message(
+                CachedMessage(
+                    group_id="100",
+                    umo="default:GroupMessage:100",
+                    sender_id="u5",
+                    sender_name="E",
+                    role="user",
+                    text="又一张",
+                    ts="2026-12-25T08:50:05+08:00",
+                    epoch=1005.0,
+                    media=[{"type": "image", "caption": "", "path": str(img1)}],
+                )
+            )
+            await runner.run_group_patrol("100")
+            assert len(ctx.agent.inputs[2]) == 1
+            assert "view_group_image" not in ctx.agent.inputs[2][0].text
+            assert "附带" not in ctx.agent.inputs[2][0].text
         finally:
             await store.close()
 

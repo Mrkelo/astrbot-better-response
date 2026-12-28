@@ -95,6 +95,21 @@ def test_validation_and_read_limit_clamping(tmp_path: Path) -> None:
     assert cfg.max_read_limit == 15
     assert cfg.default_read_limit == 15
 
+    # patrol_image_mode validation & legacy patrol_pass_images compatibility
+    assert mgr.get_group_config("200").patrol_image_mode == "on_demand"
+    assert mgr.set_group_override("200", "patrol_image_mode", "always").patrol_image_mode == "always"
+    assert mgr.set_group_override("200", "patrol_image_mode", "off").patrol_image_mode == "off"
+    assert mgr.set_group_override("200", "patrol_image_mode", "on_demand").patrol_image_mode == "on_demand"
+    assert mgr.set_group_override("200", "patrol_pass_images", True).patrol_image_mode == "always"
+    assert mgr.set_group_override("200", "patrol_pass_images", False).patrol_image_mode == "off"
+    with pytest.raises(ValueError):
+        mgr.set_group_override("200", "patrol_image_mode", "with_text_only")
+
+    mgr_legacy = GroupConfigManager({"patrol": {"patrol_pass_images": False}}, tmp_path / "leg1")
+    assert mgr_legacy.get_group_config("100").patrol_image_mode == "off"
+    mgr_legacy2 = GroupConfigManager({"patrol": {"patrol_pass_images": True}}, tmp_path / "leg2")
+    assert mgr_legacy2.get_group_config("100").patrol_image_mode == "always"
+
 
 def test_group_whitelist_and_blacklist(tmp_path: Path) -> None:
     mgr = GroupConfigManager(

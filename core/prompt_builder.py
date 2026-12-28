@@ -87,9 +87,15 @@ async def build_patrol_system_prompt(
     mode = cfg.patrol_prompt_mode
     custom_text = (cfg.patrol_custom_prompt or DEFAULT_PATROL_CUSTOM_PROMPT).strip()
     meta: dict[str, Any] = {"mode": mode, "persona_used": None}
+    protocol = _PATROL_TOOL_PROTOCOL
+    if cfg.patrol_image_mode == "on_demand":
+        protocol += (
+            "\n- 记录中如含图片占位（`[图片]` / `[纯图片(无配文)]`），仅当你自主判断确需查看内容时"
+            "再调用 `view_group_image(seq=...)` 按需加载原图；随手甩图若无需参与可直接 `skip_reply`。"
+        )
 
     if mode == "custom":
-        prompt = custom_text + _PATROL_TOOL_PROTOCOL
+        prompt = custom_text + protocol
         return prompt, meta
 
     persona_name, persona_prompt = await resolve_persona_prompt(
@@ -103,10 +109,10 @@ async def build_patrol_system_prompt(
             parts.append(persona_prompt)
         if custom_text:
             parts.append(custom_text)
-        parts.append(_PATROL_TOOL_PROTOCOL.strip())
+        parts.append(protocol.strip())
         return "\n\n".join(parts), meta
 
     # Default: reuse_persona
     if persona_prompt:
-        return persona_prompt + _PATROL_TOOL_PROTOCOL, meta
-    return custom_text + _PATROL_TOOL_PROTOCOL, meta
+        return persona_prompt + protocol, meta
+    return custom_text + protocol, meta

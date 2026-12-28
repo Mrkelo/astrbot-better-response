@@ -400,6 +400,19 @@ class SQLiteGroupCacheStore:
             ).fetchall()
             return [self._row_to_state(r) for r in rows]
 
+    async def get_message_by_seq(self, group_id: str, seq: int) -> CachedMessage | None:
+        """Fetch a single cached message by (group_id, seq) via the unique index."""
+        return await asyncio.to_thread(self._get_message_by_seq_sync, str(group_id), int(seq))
+
+    def _get_message_by_seq_sync(self, group_id: str, seq: int) -> CachedMessage | None:
+        with self._lock:
+            conn = self._ensure_conn()
+            row = conn.execute(
+                "SELECT * FROM group_messages WHERE group_id = ? AND seq = ? LIMIT 1",
+                (group_id, seq),
+            ).fetchone()
+            return self._row_to_message(row) if row is not None else None
+
     async def read_messages(
         self,
         group_id: str,

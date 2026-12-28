@@ -262,20 +262,38 @@ class AutonomousPatrolRunner:
         if not read_res.messages:
             return PatrolRunOutcome(gid, trace_id, False, "no_unread_messages")
 
-        image_refs = self._collect_unread_images(
-            read_res.messages,
-            enabled=cfg.patrol_pass_images,
-            max_images=cfg.patrol_max_images,
-        )
+        img_mode = cfg.patrol_image_mode
+        image_refs: list[tuple[str, str, int]] = []
+        available_img_refs: list[tuple[str, str, int]] = []
+        if img_mode == "always":
+            image_refs = self._collect_unread_images(
+                read_res.messages,
+                enabled=True,
+                max_images=cfg.patrol_max_images,
+            )
+        elif img_mode == "on_demand":
+            available_img_refs = self._collect_unread_images(
+                read_res.messages,
+                enabled=True,
+                max_images=50,
+            )
+
         formatted_msgs = read_res.format_for_llm(max_chars=cfg.max_read_chars)
         guide = (cfg.shared_patrol_prompt or DEFAULT_SHARED_PATROL_PROMPT).strip()
         noreply_token = self.config_manager.global_config.noreply_token
         if noreply_token != "<NOREPLY>":
             guide = guide.replace("<NOREPLY>", noreply_token)
         image_note = ""
-        if image_refs:
+        if img_mode == "always" and image_refs:
             seq_list = ", ".join(f"seq=#{seq}" for _, _, seq in image_refs)
             image_note = f"\n[附带 {len(image_refs)} 张未读原图，按顺序对应 {seq_list}]"
+        elif img_mode == "on_demand" and available_img_refs:
+            unique_seqs = list(dict.fromkeys(seq for _, _, seq in available_img_refs))
+            shown_seqs = ", ".join(f"seq=#{seq}" for seq in unique_seqs[-10:])
+            image_note = (
+                f"\n[未读消息含 {len(available_img_refs)} 张图片（{shown_seqs}），默认未展开原图；"
+                "仅当你自主判断需要确认图片内容时才调用 view_group_image(seq=...) 查看，无需参与时可直接跳过]"
+            )
         delta_prompt = f"{guide}{image_note}\n\n{formatted_msgs}"
 
         input_components: list[Any] = [PlainInput(text=delta_prompt)]
@@ -287,14 +305,16 @@ class AutonomousPatrolRunner:
 
         self.debug_logger.debug(
             "patrol",
-            f"开始共用主会话巡检 (shared_main_session, unread={len(read_res.messages)}/{read_res.total_matching}, images={len(image_refs)})",
+            f"开始共用主会话巡检 (shared_main_session, unread={len(read_res.messages)}/{read_res.total_matching}, image_mode={img_mode}, images={len(image_refs)}, on_demand_imgs={len(available_img_refs)})",
             group_id=gid,
             trace_id=trace_id,
             payload={
                 "mode": "shared_main_session",
+                "image_mode": img_mode,
                 "applied_limit": read_res.applied_limit,
                 "has_more": read_res.has_more,
                 "images_passed": len(image_refs),
+                "images_available_on_demand": len(available_img_refs),
                 "delta_preview": delta_prompt[:500],
             },
             is_prompt_payload=True,
@@ -444,6 +464,7 @@ class AutonomousPatrolRunner:
         system_prompt, prompt_meta = await build_patrol_system_prompt(self.context, state.umo, cfg)
         contexts = await self._load_optional_conversation_contexts(state.umo, cfg)
         extra_tools = self._collect_extra_tools(cfg)
+        img_mode = cfg.patrol_image_mode
         toolset = build_patrol_toolset(
             context=self.context,
             cache_store=self.cache_store,
@@ -456,25 +477,43 @@ class AutonomousPatrolRunner:
             bot_self_id=bot_self_id,
             bot_self_name=bot_self_name,
             extra_tools=extra_tools,
+            enable_view_image_tool=(img_mode == "on_demand"),
         )
 
-        # Collect recent unread raw images if enabled (no caption preprocessing!)
-        unread_for_imgs = await self.cache_store.read_messages(
-            gid,
-            only_unread=True,
-            limit=cfg.default_read_limit,
-            max_limit=cfg.max_read_limit,
-        )
-        iso_image_refs = self._collect_unread_images(
-            unread_for_imgs.messages,
-            enabled=cfg.patrol_pass_images,
-            max_images=cfg.patrol_max_images,
-        )
+        # Handle unread images according to patrol_image_mode (always / on_demand / off)
+        iso_image_refs: list[tuple[str, str, int]] = []
+        iso_available_imgs: list[tuple[str, str, int]] = []
+        if img_mode in ("always", "on_demand"):
+            unread_for_imgs = await self.cache_store.read_messages(
+                gid,
+                only_unread=True,
+                limit=cfg.default_read_limit,
+                max_limit=cfg.max_read_limit,
+            )
+            if img_mode == "always":
+                iso_image_refs = self._collect_unread_images(
+                    unread_for_imgs.messages,
+                    enabled=True,
+                    max_images=cfg.patrol_max_images,
+                )
+            else:
+                iso_available_imgs = self._collect_unread_images(
+                    unread_for_imgs.messages,
+                    enabled=True,
+                    max_images=50,
+                )
         iso_image_urls = [ref for _, ref, _ in iso_image_refs]
         iso_img_note = ""
-        if iso_image_refs:
+        if img_mode == "always" and iso_image_refs:
             seq_list = ", ".join(f"seq=#{seq}" for _, _, seq in iso_image_refs)
             iso_img_note = f"\n本次同时直接附带了 {len(iso_image_refs)} 张最新未读原图（对应 {seq_list}）。"
+        elif img_mode == "on_demand" and iso_available_imgs:
+            unique_seqs = list(dict.fromkeys(seq for _, _, seq in iso_available_imgs))
+            shown_seqs = ", ".join(f"seq=#{seq}" for seq in unique_seqs[-10:])
+            iso_img_note = (
+                f"\n未读消息包含 {len(iso_available_imgs)} 张图片（{shown_seqs}），默认未展开原图；"
+                "如阅读记录后判断确需看图，可按需调用 view_group_image(seq=...)。"
+            )
 
         user_prompt = (
             f"当前巡检目标群号：{gid}（未读消息数：{state.unread_count}，是否有@：{state.unread_has_mention}）。"
@@ -485,16 +524,18 @@ class AutonomousPatrolRunner:
 
         self.debug_logger.debug(
             "patrol",
-            f"开始自主巡检 provider={provider_id} mode={cfg.patrol_prompt_mode} unread={state.unread_count} images={len(iso_image_urls)}",
+            f"开始自主巡检 provider={provider_id} mode={cfg.patrol_prompt_mode} image_mode={img_mode} unread={state.unread_count} images={len(iso_image_urls)} on_demand_imgs={len(iso_available_imgs)}",
             group_id=gid,
             trace_id=trace_id,
             payload={
                 "provider_id": provider_id,
                 "prompt_meta": prompt_meta,
+                "image_mode": img_mode,
                 "max_steps": cfg.patrol_max_steps,
                 "default_read_limit": cfg.default_read_limit,
                 "max_read_limit": cfg.max_read_limit,
                 "images_passed": len(iso_image_urls),
+                "images_available_on_demand": len(iso_available_imgs),
                 "system_prompt_preview": system_prompt[:500],
             },
             is_prompt_payload=True,

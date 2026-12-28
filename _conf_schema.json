@@ -180,20 +180,22 @@
         "default": 0,
         "hint": "当该群新增未读消息达到设定条数（如 10）时，无需等待定时周期，自动在后台提前触发一次巡检（仍受冷却时间和免打扰时段约束）；支持通过 /br group set 按群动态设置。"
       },
-      "patrol_pass_images": {
-        "description": "巡检时直接传入未读原图（不做图片文字预处理）",
-        "type": "bool",
-        "default": true,
-        "hint": "开启后若未读消息包含图片，巡检时会把图片原图直接传给多模态模型查看，免去后台图片描述预处理的额外 Token 消耗。"
+      "patrol_image_mode": {
+        "description": "巡检图片处理模式",
+        "type": "string",
+        "default": "on_demand",
+        "options": [
+          "on_demand",
+          "always",
+          "off"
+        ],
+        "hint": "on_demand（推荐）：巡检时不自动塞入原图，仅标注图片 seq，由 LLM 自主决定是否调用 view_group_image 工具按需查看，避免见图必评且省视觉推理耗时；always：巡检自动直传最新未读原图；off：巡检不看图（直接 @Bot 发图/引用图仍正常原生看图）。"
       },
       "patrol_max_images": {
-        "condition": {
-          "patrol_pass_images": true
-        },
-        "description": "单次巡检最多附带原图张数",
+        "description": "单次巡检最多查看/附带原图张数",
         "type": "int",
         "default": 4,
-        "hint": "防止群友连刷多图撑爆上下文；超过该数量时自动优先保留最新的 N 张原图。"
+        "hint": "always 模式为单次巡检最多自动附带的未读原图张数；on_demand 模式为单轮允许调用 view_group_image 查看图片的最大张数（设为 0 表示不限制）。"
       },
       "patrol_active_hours": {
         "description": "允许主动巡检时间段（留空全天允许）",
