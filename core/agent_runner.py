@@ -292,7 +292,8 @@ class AutonomousPatrolRunner:
             shown_seqs = ", ".join(f"seq=#{seq}" for seq in unique_seqs[-10:])
             image_note = (
                 f"\n[未读消息含 {len(available_img_refs)} 张图片（{shown_seqs}），默认未展开原图；"
-                "仅当你自主判断需要确认图片内容时才调用 view_group_image(seq=...) 查看，无需参与时可直接跳过]"
+                "仅当群友明确喊你看图或就图片向你提问时才调用 view_group_image(seq=...) 查看，"
+                "否则切勿主动看图或点评，如无其他需要参与的文字内容请直接调用 skip_reply 跳过]"
             )
         delta_prompt = f"{guide}{image_note}\n\n{formatted_msgs}"
 
@@ -512,7 +513,7 @@ class AutonomousPatrolRunner:
             shown_seqs = ", ".join(f"seq=#{seq}" for seq in unique_seqs[-10:])
             iso_img_note = (
                 f"\n未读消息包含 {len(iso_available_imgs)} 张图片（{shown_seqs}），默认未展开原图；"
-                "如阅读记录后判断确需看图，可按需调用 view_group_image(seq=...)。"
+                "仅当群友明确喊你看图或就图片向你提问时才调用 view_group_image(seq=...) 查看，否则请勿主动看图或点评。"
             )
 
         user_prompt = (

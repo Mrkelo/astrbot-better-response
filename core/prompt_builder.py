@@ -90,8 +90,8 @@ async def build_patrol_system_prompt(
     protocol = _PATROL_TOOL_PROTOCOL
     if cfg.patrol_image_mode == "on_demand":
         protocol += (
-            "\n- 记录中如含图片占位（`[图片]` / `[纯图片(无配文)]`），仅当你自主判断确需查看内容时"
-            "再调用 `view_group_image(seq=...)` 按需加载原图；随手甩图若无需参与可直接 `skip_reply`。"
+            "\n- 记录中如含图片占位（`[图片]` / `[纯图片(无配文)]`），仅当群友明确喊你看图或就图片向你提问时"
+            "再调用 `view_group_image(seq=...)` 查看；未喊你看的图片切勿主动看图或点评，直接按文字决定或 `skip_reply`。"
         )
 
     if mode == "custom":
